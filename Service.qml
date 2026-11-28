@@ -848,8 +848,14 @@ Item {
     }
     root.limitsEverTried = true
     limitsRefresher.launched = false
+    var cmd = "omarchy-agent-usage-update --limits-only " + agents.join(" ") + "; rc=$?"
+    if (agents.indexOf("agy") >= 0) {
+      cmd += "; if [ -x /usr/share/omarchy/bin/omarchy-agent-usage-agy ] && [ ! -x \"${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-agent-usage-agy\" ]; then "
+        + "OMARCHY_PATH=/usr/share/omarchy /usr/share/omarchy/bin/omarchy-agent-usage-update --limits-only agy; fi"
+    }
+    cmd += "; exit $rc"
     limitsRefresher.command = ["bash", "-c",
-      "setsid omarchy-agent-usage-update --limits-only " + agents.join(" ") + " & p=$!; "
+      "setsid bash -c " + JSON.stringify(cmd) + " & p=$!; "
       + "trap 'kill -TERM -- -$p 2>/dev/null; exit 143' TERM INT; wait $p"]
     limitsRefresher.running = true
     limitsWatchdog.restart()

@@ -84,6 +84,8 @@ Item {
   property string kimiAccountDetail: ""
   property string zcodeAccount: ""
   property string zcodeAccountDetail: ""
+  property string agyAccount: ""
+  property string agyAccountDetail: ""
   property var grokByModel: ({})
   // Codex had a split and no by-model: every other subscription carries both,
   // and a 2.0 card draws the same sections for all of them.
@@ -134,6 +136,25 @@ Item {
   property real zcodePeakAt: 0
   property real zcodeTrailing5: 0
   property real zcodeTrailing60: 0
+  // Google Antigravity CLI (~/.gemini/antigravity-cli/brain/*/transcript.jsonl)
+  // with live plan limits, tier and account from omarchy-agent-usage-agy.
+  property real agyTotal: 0
+  property real agyPeak: 0
+  property int agySessions: 0
+  property var agyLimits: []
+  property real agyLimitsMeasuredAt: 0
+  property bool agyLimitsLive: true
+  property string agyLimitsStatus: ""
+  property string agyLimitsHelp: ""
+  property string agyPlanTier: ""
+  property var agyByModel: ({})
+  property var agySplit: ({})
+  property int agyTurns: 0
+  property real agyFirstAt: 0
+  property real agyLastAt: 0
+  property real agyPeakAt: 0
+  property real agyTrailing5: 0
+  property real agyTrailing60: 0
   // Tokens burned on the Ollama box over the same exact window, read from
   // the ollama-meter journal there, and the share of all burn that stayed
   // off the frontier models. available=false carries the reason (ssh
@@ -204,6 +225,7 @@ Item {
   property bool grokPresent: false
   property bool kimiPresent: false
   property bool zcodePresent: false
+  property bool agyPresent: false
   // A compute GPU (NVIDIA, AMD, Jetson) on this machine. Intel iGPU is
   // not one. No GPU → no local lane, no ssh, no Ollama poll.
   // Named hasComputeGpu so it cannot collide with localGpu, the load %.
@@ -218,11 +240,13 @@ Item {
   property int grokPulse: 0
   property int kimiPulse: 0
   property int zcodePulse: 0
+  property int agyPulse: 0
   property real lastClaudeLatest: 0
   property real lastCodexLatest: 0
   property real lastGrokLatest: 0
   property real lastKimiLatest: 0
   property real lastZcodeLatest: 0
+  property real lastAgyLatest: 0
   property real lastBucketT: 0
 
   readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME")
@@ -327,6 +351,23 @@ Item {
   // A shared Ollama box reached over HTTP (hex). Empty = Burn Bar still counts
   // its tokens from the ledger but never touches the network for it.
   readonly property string hexUrl: String(setting("hexUrl", "") || "").trim().slice(0, 256)
+  // Normalize an HTTP(S) URL for identity comparison so pointing both ollamaUrl
+  // and hexUrl at the same shared box merges them into the single HEX card
+  // instead of tracking and polling the same box twice.
+  function normUrl(u) { return String(u || "").trim().replace(/\/+$/, "").toLowerCase() }
+  readonly property bool sameBoxAsHex: hexUrl !== "" && normUrl(hexUrl) === normUrl(ollamaUrl)
+  readonly property bool localEnabled: setting("showLocal", true) !== false && !sameBoxAsHex
+  onLocalEnabledChanged: {
+    if (!localEnabled) {
+      hasComputeGpu = false
+      hasComputeGpuChecked = true
+      computeGpuReason = sameBoxAsHex ? "tracked by hex card" : "local lane disabled"
+      clearLocalTelemetry(computeGpuReason)
+      localReady = true
+    } else {
+      discoverGpu()
+    }
+  }
   // Same clamp as the manifest schema: load is capped at 100, so a threshold
   // above it would mean "never inferencing".
   readonly property int localThreshold: boundedInt("localThreshold", 8, 1, 50)
@@ -340,6 +381,7 @@ Item {
   readonly property real grokLatest: buckets.length ? Number(buckets[buckets.length - 1].grok || 0) : 0
   readonly property real kimiLatest: buckets.length ? Number(buckets[buckets.length - 1].kimi || 0) : 0
   readonly property real zcodeLatest: buckets.length ? Number(buckets[buckets.length - 1].zcode || 0) : 0
+  readonly property real agyLatest: buckets.length ? Number(buckets[buckets.length - 1].agy || 0) : 0
 
   // Re-evaluated every 30s so a record ages into "stale" and a window rolls
   // into "expired" without waiting for a new sample to arrive.
@@ -410,14 +452,20 @@ Item {
   // Kimi meters by the month, not the week: "Monthly (total)" is its credit
   // pool, and the one worth putting on the strip gauge.
   readonly property real kimiMonthly: limitPercent(kimiLimits, "monthly (total)", kimiLimitsMeasuredAt, kimiLimitsLive)
+  // Antigravity reports weekly when the tier has one, otherwise 5-hour session (Ultra).
+  readonly property real agyWeekly: limitPercent(agyLimits, "weekly", agyLimitsMeasuredAt, agyLimitsLive)
+  readonly property real agyQuota: agyWeekly >= 0
+    ? agyWeekly : limitPercent(agyLimits, "session", agyLimitsMeasuredAt, agyLimitsLive)
 
-  // The same four windows, as pace: how far over or under an even spend each
+  // The same windows, as pace: how far over or under an even spend each
   // one is running. The gauges tint by this, so being over budget is visible
   // without opening anything.
   readonly property var claudeWeeklyPace: limitPace(claudeLimits, "weekly", claudeLimitsMeasuredAt, claudeLimitsLive)
   readonly property var codexWeeklyPace: limitPace(codexLimits, "weekly", codexLimitsMeasuredAt, codexLimitsLive)
   readonly property var grokWeeklyPace: limitPace(grokLimits, "weekly", grokLimitsMeasuredAt, grokLimitsLive)
   readonly property var kimiMonthlyPace: limitPace(kimiLimits, "monthly (total)", kimiLimitsMeasuredAt, kimiLimitsLive)
+  readonly property var agyWeeklyPace: limitPace(agyLimits, "weekly", agyLimitsMeasuredAt, agyLimitsLive)
+  readonly property var agyQuotaPace: agyWeeklyPace || limitPace(agyLimits, "session", agyLimitsMeasuredAt, agyLimitsLive)
 
   // A collect() asked for while one is running is not dropped: the limits
   // refresh asks for one the moment it lands, and that ask must survive an
@@ -429,7 +477,7 @@ Item {
     root.collectPending = false
     collector.launched = false
     var hexArgs = root.hexUrl !== "" ? ["--hex-url", root.hexUrl] : []
-    collector.command = (root.hasComputeGpu
+    collector.command = (root.localEnabled && root.hasComputeGpu
       ? ["python3", root.collectorPath,
         "--window", String(root.windowMinutes),
         "--buckets", String(root.bucketCount),
@@ -533,7 +581,8 @@ Item {
       var bk = parsed.buckets[i]
       if (!bk || typeof bk !== "object" || !isFinite(Number(bk.t))
           || !isFinite(Number(bk.claude)) || !isFinite(Number(bk.codex))
-          || (bk.grok !== undefined && bk.grok !== null && !isFinite(Number(bk.grok)))) {
+          || (bk.grok !== undefined && bk.grok !== null && !isFinite(Number(bk.grok)))
+          || (bk.agy !== undefined && bk.agy !== null && !isFinite(Number(bk.agy)))) {
         fault("History file has a malformed bucket")
         return
       }
@@ -634,6 +683,24 @@ Item {
       root.zcodePeakAt = num(zc.peakAt)
       root.zcodeTrailing5 = num(zc.trailing ? zc.trailing.m5 : 0)
       root.zcodeTrailing60 = num(zc.trailing ? zc.trailing.m60 : 0)
+      var ag = parsed.agy && typeof parsed.agy === "object" ? parsed.agy : ({})
+      root.agyTotal = num(ag.total)
+      root.agyPeak = num(ag.peak)
+      root.agySessions = num(ag.sessions)
+      root.agyLimits = Array.isArray(ag.limits) ? ag.limits : []
+      root.agyLimitsMeasuredAt = num(ag.limitsMeasuredAt)
+      root.agyLimitsLive = ag.limitsLive !== false
+      root.agyLimitsStatus = String(ag.limitsStatus || "")
+      root.agyLimitsHelp = String(ag.limitsHelp || "")
+      root.agyPlanTier = String(ag.planTier || "")
+      root.agyByModel = ag.byModel && typeof ag.byModel === "object" ? ag.byModel : ({})
+      root.agySplit = ag.split && typeof ag.split === "object" ? ag.split : ({})
+      root.agyTurns = num(ag.turns)
+      root.agyFirstAt = num(ag.firstAt)
+      root.agyLastAt = num(ag.lastAt)
+      root.agyPeakAt = num(ag.peakAt)
+      root.agyTrailing5 = num(ag.trailing ? ag.trailing.m5 : 0)
+      root.agyTrailing60 = num(ag.trailing ? ag.trailing.m60 : 0)
       root.claudeAccount = String(c.accountLabel || "")
       root.claudeAccountDetail = String(c.accountDetail || "")
       root.codexAccount = String(x.accountLabel || "")
@@ -644,6 +711,8 @@ Item {
       root.kimiAccountDetail = String(km.accountDetail || "")
       root.zcodeAccount = String(zc.accountLabel || "")
       root.zcodeAccountDetail = String(zc.accountDetail || "")
+      root.agyAccount = String(ag.accountLabel || "")
+      root.agyAccountDetail = String(ag.accountDetail || "")
       var l = parsed.local && typeof parsed.local === "object" ? parsed.local : null
       root.localTokensAvailable = !!l && l.available === true
       root.localTokensReason = l ? String(l.reason || "") : "collector predates local token counting"
@@ -696,6 +765,7 @@ Item {
         // inventing a lane this machine has never used.
         root.kimiPresent = presence.kimi === true
         root.zcodePresent = presence.zcode === true
+        root.agyPresent = presence.agy === true
       } else {
         // History written before presence existed: keep the old always-on lanes.
         root.claudePresent = true
@@ -703,8 +773,9 @@ Item {
         root.grokPresent = true
         root.kimiPresent = false
         root.zcodePresent = false
+        root.agyPresent = false
       }
-      if (!root.limitsEverTried && (root.claudePresent || root.codexPresent))
+      if (!root.limitsEverTried && (root.claudePresent || root.codexPresent || root.agyPresent))
         root.refreshLimits()
     } catch (e) {
       fault("History file could not be applied")
@@ -729,6 +800,7 @@ Item {
       root.lastGrokLatest = 0
       root.lastKimiLatest = 0
       root.lastZcodeLatest = 0
+      root.lastAgyLatest = 0
       root.lastBucketT = latestT
     }
     if (root.claudeLatest > root.lastClaudeLatest) root.claudePulse++
@@ -736,11 +808,13 @@ Item {
     if (root.grokLatest > root.lastGrokLatest) root.grokPulse++
     if (root.kimiLatest > root.lastKimiLatest) root.kimiPulse++
     if (root.zcodeLatest > root.lastZcodeLatest) root.zcodePulse++
+    if (root.agyLatest > root.lastAgyLatest) root.agyPulse++
     root.lastClaudeLatest = root.claudeLatest
     root.lastCodexLatest = root.codexLatest
     root.lastGrokLatest = root.grokLatest
     root.lastKimiLatest = root.kimiLatest
     root.lastZcodeLatest = root.zcodeLatest
+    root.lastAgyLatest = root.agyLatest
   }
 
   Timer {
@@ -765,10 +839,12 @@ Item {
     var agents = []
     if (root.claudePresent) agents.push("claude")
     if (root.codexPresent) agents.push("codex")
+    if (root.agyPresent) agents.push("agy")
     if (agents.length === 0) {
       if (root.ready) return
       agents.push("claude")
       agents.push("codex")
+      agents.push("agy")
     }
     root.limitsEverTried = true
     limitsRefresher.launched = false
@@ -837,7 +913,7 @@ Item {
   // CPU ticks, so it must never be re-entered; the running guard is
   // load-bearing, not defensive. A GPU-less machine never starts it.
   function pollLocal() {
-    if (!root.hasComputeGpu) return
+    if (!root.localEnabled || !root.hasComputeGpu) return
     if (localProbe.running) return
     localProbe.launched = false
     localProbe.running = true
@@ -845,6 +921,14 @@ Item {
   }
 
   function discoverGpu() {
+    if (!root.localEnabled) {
+      root.hasComputeGpu = false
+      root.hasComputeGpuChecked = true
+      root.computeGpuReason = root.sameBoxAsHex ? "tracked by hex card" : "local lane disabled"
+      root.clearLocalTelemetry(root.computeGpuReason)
+      root.localReady = true
+      return
+    }
     if (gpuDiscover.running) return
     gpuDiscover.launched = false
     gpuDiscover.command = ["python3", root.localStatusPath, "--discover",
@@ -1041,7 +1125,7 @@ Item {
 
   Timer {
     interval: root.localRefreshMs
-    running: root.hasComputeGpu
+    running: root.localEnabled && root.hasComputeGpu
     repeat: true
     triggeredOnStart: true
     onTriggered: root.pollLocal()
@@ -1051,7 +1135,7 @@ Item {
   // without a 2.5s poll on a box that has none.
   Timer {
     interval: 300000
-    running: true
+    running: root.localEnabled
     repeat: true
     triggeredOnStart: true
     onTriggered: root.discoverGpu()

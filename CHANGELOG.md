@@ -3,6 +3,22 @@
 ## Unreleased
 
 ### Added
+- **Google Antigravity (`agy`) lane, card, quota, tier, and account tracking.**
+  Reads completed model steps from `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`
+  (billable fresh input + cache write + output, with cache reads in the token mix
+  and model attribution carried across steps) and refreshes live plan limits,
+  tier (`Ultra`, `Pro`, `Free`) and signed-in account through
+  `omarchy-agent-usage-update --limits-only ... agy` (`agents/usage/agy.json`).
+  Draws its own electric-blue lane and quota gauge on the strip, its own card in
+  the cockpit (keeping Google AI Ultra's 5-hour session window visible even when
+  5-hour windows are hidden for weekly plans), and joins guidance and pace flames.
+- **Single-HEX deduplication and `showLocal: false` enforcement.** Pointing both
+  `ollamaUrl` and `hexUrl` at the same shared box no longer draws two HEX cards
+  or polls the same box twice over SSH: `Service.qml` and `BarWidget.qml` detect
+  `sameBoxAsHex` and merge into the single HEX card, which now also surfaces
+  currently warm models (`WARM NOW`) and keeps the header offload share visible
+  when the local GPU lane is off. Setting `showLocal: false` now stops local GPU
+  discovery, polling, and meter SSH calls outright.
 - **hex, the shared Ollama box, is accounted for.** Tokens a machine sends to a
   shared Ollama box over HTTP never reach a journal Burn Bar can read, so they
   were invisible and the offload share undercounted every request that went

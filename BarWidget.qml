@@ -82,7 +82,7 @@ BarWidget {
   readonly property bool showClaude: (svc ? svc.claudePresent : false) && focusOk("claude")
   readonly property bool showCodex: (svc ? svc.codexPresent : false) && focusOk("codex")
   readonly property bool showGrok: (svc ? svc.grokPresent : false) && focusOk("grok")
-  readonly property int cloudAgents: (showClaude ? 1 : 0) + (showCodex ? 1 : 0) + (showGrok ? 1 : 0) + (showKimi ? 1 : 0) + (showZcode ? 1 : 0)
+  readonly property int cloudAgents: (showClaude ? 1 : 0) + (showCodex ? 1 : 0) + (showGrok ? 1 : 0) + (showKimi ? 1 : 0) + (showZcode ? 1 : 0) + (showAgy ? 1 : 0)
   readonly property bool grokExtra: showGrok && showClaude && showCodex
   readonly property bool grokAsRight: showGrok && showClaude && !showCodex
   readonly property bool grokAsLeft: showGrok && !showClaude && showCodex
@@ -97,6 +97,10 @@ BarWidget {
   // the strip.
   readonly property bool showZcode: (svc ? svc.zcodePresent : false) && focusOk("zcode")
   readonly property bool zcodeExtra: showZcode && showClaude && showCodex
+  // Google Antigravity CLI (~/.gemini/antigravity-cli/brain). Same narrow band
+  // rule when Claude and Codex both fill the mirrored pair.
+  readonly property bool showAgy: (svc ? svc.agyPresent : false) && focusOk("agy")
+  readonly property bool agyExtra: showAgy && showClaude && showCodex
   // The narrowest strip that still gives every cell a whole pixel and a gap.
   // A configured width below it is raised rather than honoured: overlapping
   // cells are a heat map of nothing.
@@ -127,8 +131,11 @@ BarWidget {
   // default; off for a screen share, where an email is not for everyone watching.
   readonly property bool showAccounts: setting("showAccounts", true) !== false
   // Local settings stay in the plugin schema so a GPU box can be pointed at,
-  // but the lane itself only appears when a compute GPU was actually found.
-  readonly property bool showLocal: setting("showLocal", true) !== false && (svc ? svc.hasComputeGpu : false) && focusOk("local")
+  // but the lane itself only appears when a compute GPU was actually found
+  // and the box is not already tracked by the dedicated HEX card.
+  readonly property bool showLocal: setting("showLocal", true) !== false
+    && !(svc && svc.sameBoxAsHex)
+    && (svc ? svc.hasComputeGpu : false) && focusOk("local")
   readonly property bool emberFlicker: setting("emberFlicker", true) !== false
   readonly property bool sparks: setting("sparks", true) !== false
   // The strip, or the pace flames: one icon-sized flame per pace state, for a
@@ -426,9 +433,10 @@ BarWidget {
   readonly property int zoneLocal: 3
   readonly property int zoneKimi: 4
   readonly property int zoneZcode: 5
+  readonly property int zoneAgy: 6
   // The flames are one target: the colours say how many states there are, and
   // only the words can say which subscription is in which.
-  readonly property int zoneFlames: 6
+  readonly property int zoneFlames: 7
 
   property int hoverZone: zoneNone
   // The bar only offers a tooltip to a target that reports itself hovered, and
@@ -440,6 +448,7 @@ BarWidget {
     if (zone === zoneCodex) return codexHot
     if (zone === zoneKimi) return kimiHot
     if (zone === zoneZcode) return zcodeHot
+    if (zone === zoneAgy) return agyHot
     if (zone === zoneGrok) return grokHot
     if (zone === zoneLocal) return showLocal && !localOnline ? urgent : localHot
     return claudeHot
@@ -516,6 +525,14 @@ BarWidget {
       return "ZCODE  ·  " + compact(svc.zcodeTotal) + " tokens / last " + span + accountLine("zcode")
         + "\nnow " + compact(svc.zcodeLatest) + " this bucket  ·  " + svc.zcodeSessions + " sessions"
         + adviceLines("zcode")
+    if (zone === zoneAgy)
+      return "ANTIGRAVITY  ·  " + compact(svc.agyTotal) + " tokens / last " + span + accountLine("agy")
+        + "\nnow " + compact(svc.agyLatest) + " this bucket  ·  " + svc.agySessions + " sessions"
+        + "\n" + (svc.agyPlanTier !== "" ? svc.agyPlanTier + " plan  ·  " : "")
+        + (svc.agyWeekly >= 0 ? "weekly quota " : "5-hour quota ")
+        + quotaText(svc.agyQuota, svc.agyLimitsMeasuredAt)
+        + (svc.agyLimitsStatus !== "" ? "\n" + svc.agyLimitsStatus : "")
+        + adviceLines("agy")
     if (zone === zoneGrok)
       return "GROK  ·  " + compact(svc.grokTotal) + " tokens / last " + span + accountLine("grok")
         + "\nnow " + compact(svc.grokLatest) + " this bucket  ·  " + svc.grokSessions + " sessions"
@@ -659,7 +676,8 @@ BarWidget {
     if (svc && svc.grokPresent) out.push("grok")
     if (svc && svc.kimiPresent) out.push("kimi")
     if (svc && svc.zcodePresent) out.push("zcode")
-    if (svc && svc.hasComputeGpu) out.push("local")
+    if (svc && svc.agyPresent) out.push("agy")
+    if (svc && svc.localEnabled && svc.hasComputeGpu) out.push("local")
     return out
   }
 
@@ -780,6 +798,11 @@ BarWidget {
   readonly property color zcodeCold: "#233312"
   readonly property color zcodeWarm: "#6B9A2E"
   readonly property color zcodeHot:  "#B8E356"
+  // Google Antigravity: electric cobalt blue, literal so it stays apart from
+  // Kimi cyan and local violet on every theme.
+  readonly property color agyCold: "#122552"
+  readonly property color agyWarm: "#2B6BF3"
+  readonly property color agyHot:  "#60A5FA"
   // hex, the shared Ollama box: fuchsia, apart from every lane's hue.
   readonly property color hexCold: "#2E0A36"
   readonly property color hexWarm: "#9B2FB8"
@@ -840,6 +863,7 @@ BarWidget {
   readonly property real grokRef: Math.max(svc ? svc.grokPeak : 0, scaleFloor)
   readonly property real kimiRef: Math.max(svc ? svc.kimiPeak : 0, scaleFloor)
   readonly property real zcodeRef: Math.max(svc ? svc.zcodePeak : 0, scaleFloor)
+  readonly property real agyRef: Math.max(svc ? svc.agyPeak : 0, scaleFloor)
 
   function norm(tokens, reference) {
     if (!(tokens > 0)) return 0
@@ -887,6 +911,14 @@ BarWidget {
     if (!b || !b.length) return 0
     var idx = b.length - root.cellCount + i
     return root.norm(idx >= 0 && idx < b.length ? Number(b[idx].zcode || 0) : 0, root.zcodeRef)
+  }
+
+  // Google Antigravity rides after Zcode on the same token scale.
+  function agyLevel(i) {
+    var b = root.buckets
+    if (!b || !b.length) return 0
+    var idx = b.length - root.cellCount + i
+    return root.norm(idx >= 0 && idx < b.length ? Number(b[idx].agy || 0) : 0, root.agyRef)
   }
 
   // Local is already a percentage, so it needs no reference peak, but it does
@@ -969,7 +1001,8 @@ BarWidget {
     var rows = [["CLAUDE", svc.claudeWeeklyPace, "claude|weekly", Math.min(1, svc.claudeWeekly)],
                 ["CODEX", svc.codexWeeklyPace, "codex|weekly", Math.min(1, svc.codexWeekly)],
                 ["GROK", svc.grokWeeklyPace, "grok|weekly", Math.min(1, svc.grokWeekly)],
-                ["KIMI", svc.kimiMonthlyPace, "kimi|monthly", svc.kimiMonthly]]
+                ["KIMI", svc.kimiMonthlyPace, "kimi|monthly", svc.kimiMonthly],
+                ["ANTIGRAVITY", svc.agyQuotaPace, "agy|quota", Math.min(1, svc.agyQuota)]]
     var best = none
     for (var i = 0; i < rows.length; i++) {
       var pace = rows[i][1]
@@ -1127,7 +1160,7 @@ BarWidget {
     var into = mins > 0 && start > 0 ? (Number(nowMs) - start) / (mins * 60000) : 1
     if (id === "codex" && root.cloudAgents > 1) return burnNow(codexLevel(0), codexLevel(1), into)
     var level = id === "claude" ? claudeLevel : id === "codex" ? codexLevel : id === "grok" ? grokLevel
-      : id === "kimi" ? kimiLevel : id === "zcode" ? zcodeLevel : null
+      : id === "kimi" ? kimiLevel : id === "zcode" ? zcodeLevel : id === "agy" ? agyLevel : null
     return level ? burnNow(level(n - 1), level(n - 2), into) : 0
   }
 
@@ -1135,7 +1168,7 @@ BarWidget {
     void (svc ? svc.limitsTick : 0)
     void root.buckets
     var now = Date.now(), rows = []
-    var subs = [["claude", showClaude], ["codex", showCodex], ["grok", showGrok], ["kimi", showKimi], ["zcode", showZcode]]
+    var subs = [["claude", showClaude], ["codex", showCodex], ["grok", showGrok], ["kimi", showKimi], ["zcode", showZcode], ["agy", showAgy]]
     for (var i = 0; i < subs.length; i++)
       if (subs[i][1]) rows.push({ id: subs[i][0], state: paceFlameState(liveFor(subs[i][0], now)), burn: laneBurn(subs[i][0], now) })
     return rows
@@ -1239,7 +1272,8 @@ BarWidget {
     }
     out.pick = ok[0].id
     out.room = ok[0].live.room
-    out.urgent = ok[0].live.leftMs <= Math.min(LOSE_IT_MS, ok[0].live.windowMs * LOSE_IT_SHARE)
+    out.urgent = ok[0].live.windowMs >= 24 * 3600000
+      && ok[0].live.leftMs <= Math.min(LOSE_IT_MS, ok[0].live.windowMs * LOSE_IT_SHARE)
       && (1 - ok[0].live.used) >= LOSE_IT_LEFT
     out.next = ok.length > 1 ? ok[1].id : ""
     return out
@@ -1279,15 +1313,16 @@ BarWidget {
   }
 
   function subName(id) {
-    return id === "claude" ? "Claude" : id === "codex" ? "Codex" : id === "grok" ? "Grok" : id === "kimi" ? "Kimi" : id === "zcode" ? "Zcode" : ""
+    return id === "claude" ? "Claude" : id === "codex" ? "Codex" : id === "grok" ? "Grok" : id === "kimi" ? "Kimi" : id === "zcode" ? "Zcode" : id === "agy" ? "Antigravity" : ""
   }
   function subColor(id) {
-    return id === "claude" ? claudeHot : id === "codex" ? codexHot : id === "grok" ? grokHot : id === "kimi" ? kimiHot : id === "zcode" ? zcodeHot : kimiHot
+    return id === "claude" ? claudeHot : id === "codex" ? codexHot : id === "grok" ? grokHot : id === "kimi" ? kimiHot : id === "zcode" ? zcodeHot : id === "agy" ? agyHot : kimiHot
   }
   function subLimits(id) {
     if (!svc) return []
     return (id === "claude" ? svc.claudeLimits : id === "codex" ? svc.codexLimits
-      : id === "grok" ? svc.grokLimits : id === "kimi" ? svc.kimiLimits : []) || []
+      : id === "grok" ? svc.grokLimits : id === "kimi" ? svc.kimiLimits
+      : id === "agy" ? svc.agyLimits : []) || []
   }
   function subMeta(id) {
     if (!svc) return { measuredAt: 0, live: true, lastAt: 0, present: false }
@@ -1296,13 +1331,15 @@ BarWidget {
       : id === "grok" ? { measuredAt: svc.grokLimitsMeasuredAt, live: svc.grokLimitsLive, lastAt: svc.grokLastAt, present: svc.grokPresent }
       : id === "kimi" ? { measuredAt: svc.kimiLimitsMeasuredAt, live: svc.kimiLimitsLive, lastAt: svc.kimiLastAt, present: svc.kimiPresent }
       : id === "zcode" ? { measuredAt: svc.zcodeLimitsMeasuredAt, live: svc.zcodeLimitsLive, lastAt: svc.zcodeLastAt, present: svc.zcodePresent }
+      : id === "agy" ? { measuredAt: svc.agyLimitsMeasuredAt, live: svc.agyLimitsLive, lastAt: svc.agyLastAt, present: svc.agyPresent }
       : { measuredAt: 0, live: true, lastAt: 0, present: false }
   }
   function isSessionLabel(label) { return /session|5-hour/i.test(String(label || "")) }
 
   // The window a subscription is judged by: the weekly one where there is one,
   // otherwise the monthly pool, otherwise the first that is not a short session
-  // window. A 5-hour window is never the budget: it refills before lunch.
+  // window. Google AI Ultra exposes only a 5-hour session window, so agy falls
+  // back to it when no longer window exists.
   function primaryLimit(id) {
     var rows = subLimits(id), i
     for (i = 0; i < rows.length; i++)
@@ -1311,6 +1348,7 @@ BarWidget {
       if (/monthly \(total\)/i.test(String(rows[i].label || ""))) return rows[i]
     for (i = 0; i < rows.length; i++)
       if (!isSessionLabel(rows[i].label)) return rows[i]
+    if (id === "agy" && rows.length > 0) return rows[0]
     return null
   }
   // Can this figure be stood behind at all? Same withholding rules as the
@@ -1455,7 +1493,8 @@ BarWidget {
   function subBurning(id) {
     if (!svc) return false
     return (id === "claude" ? svc.claudeTrailing5 : id === "codex" ? svc.codexTrailing5
-      : id === "grok" ? svc.grokTrailing5 : id === "kimi" ? svc.kimiTrailing5 : id === "zcode" ? svc.zcodeTrailing5 : 0) > 0
+      : id === "grok" ? svc.grokTrailing5 : id === "kimi" ? svc.kimiTrailing5
+      : id === "zcode" ? svc.zcodeTrailing5 : id === "agy" ? svc.agyTrailing5 : 0) > 0
   }
   // The moment a percentage is true FOR. A provider's figure only moves when it
   // is re-measured, so running the clock past that moment while tokens are
@@ -1489,7 +1528,7 @@ BarWidget {
   // want to hear about.
   property var guidance: ({ count: 0, pick: "", next: "", urgent: false, room: 0, rest: [], ahead: 0 })
   function refreshGuidance() {
-    var ids = ["claude", "codex", "grok", "kimi"], rows = [], now = Date.now()
+    var ids = ["claude", "codex", "grok", "kimi", "agy"], rows = [], now = Date.now()
     for (var i = 0; i < ids.length; i++) {
       var id = ids[i]
       if (!subMeta(id).present || !focusOk(id)) continue
@@ -1603,16 +1642,18 @@ BarWidget {
         && (!showCodex || (svc ? svc.codexLatest : 0) <= 0)
         && (!showGrok || (svc ? svc.grokLatest : 0) <= 0)
         && (!showKimi || (svc ? svc.kimiLatest : 0) <= 0)
-        && (!showZcode || (svc ? svc.zcodeLatest : 0) <= 0)))
+        && (!showZcode || (svc ? svc.zcodeLatest : 0) <= 0)
+        && (!showAgy || (svc ? svc.agyLatest : 0) <= 0)))
 
   // One number for "how hard is this machine working right now", across all
-  // three agents. Drives every global effect: under-glow, sparks, frame rate.
+  // visible agents. Drives every global effect: under-glow, sparks, frame rate.
   readonly property real energy: Math.max(
       root.broken || !root.showClaude ? 0 : root.claudeLevel(root.cellCount - 1),
       root.broken || !root.showCodex ? 0 : root.codexLevel(0),
       root.broken || !root.showGrok ? 0 : root.grokLevel(root.cellCount - 1),
       root.broken || !root.showKimi ? 0 : root.kimiLevel(root.cellCount - 1),
       root.broken || !root.showZcode ? 0 : root.zcodeLevel(root.cellCount - 1),
+      root.broken || !root.showAgy ? 0 : root.agyLevel(root.cellCount - 1),
       root.showLocal && root.localOnline ? root.localLevel(0) : 0)
 
   readonly property color energyColor: root.broken ? urgent
@@ -1700,6 +1741,7 @@ BarWidget {
   property real grokFlash: 0
   property real kimiFlash: 0
   property real zcodeFlash: 0
+  property real agyFlash: 0
   property real localFlash: 0
   // Wave position gets its own monotonic 0→1. The flash value (up in 90 ms,
   // down over 700) is brightness only; driving position from it sent the
@@ -1745,6 +1787,11 @@ BarWidget {
     NumberAnimation { target: root; property: "zcodeFlash"; to: 0; duration: 700; easing.type: Easing.OutCubic }
   }
   SequentialAnimation {
+    id: agyImpact
+    NumberAnimation { target: root; property: "agyFlash"; to: 1; duration: 90; easing.type: Easing.OutQuad }
+    NumberAnimation { target: root; property: "agyFlash"; to: 0; duration: 700; easing.type: Easing.OutCubic }
+  }
+  SequentialAnimation {
     id: localImpact
     NumberAnimation { target: root; property: "localFlash"; to: 1; duration: 80; easing.type: Easing.OutQuad }
     NumberAnimation { target: root; property: "localFlash"; to: 0; duration: 620; easing.type: Easing.OutCubic }
@@ -1759,6 +1806,7 @@ BarWidget {
     function onGrokPulseChanged() { grokImpact.restart() }
     function onKimiPulseChanged() { kimiImpact.restart() }
     function onZcodePulseChanged() { zcodeImpact.restart() }
+    function onAgyPulseChanged() { agyImpact.restart() }
     function onLocalPulseChanged() { localImpact.restart() }
   }
 
@@ -2203,7 +2251,7 @@ BarWidget {
       // Zcode draws no gauge (no quota to show), so it must not buy gauge
       // space either, or the strip grows dead pixels at its right end.
       readonly property int gaugeAgents: (root.showClaude ? 1 : 0) + (root.showCodex ? 1 : 0)
-        + (root.showGrok ? 1 : 0) + (root.showKimi ? 1 : 0)
+        + (root.showGrok ? 1 : 0) + (root.showKimi ? 1 : 0) + (root.showAgy ? 1 : 0)
       readonly property int gaugeCount: root.showGauges ? gaugeAgents : 0
       readonly property real gaugesSpace: gaugeCount * (gaugeWidth + gaugeGap)
       readonly property real dividerSpace: showDivider ? dividerWidth : 0
@@ -2214,8 +2262,9 @@ BarWidget {
       readonly property real grokSepSpace: root.grokExtra ? graph.grokSep : 0
       readonly property real kimiSepSpace: root.kimiExtra ? graph.grokSep : 0
       readonly property real zcodeSepSpace: root.zcodeExtra ? graph.grokSep : 0
+      readonly property real agySepSpace: root.agyExtra ? graph.grokSep : 0
       readonly property real inner: Math.max(1, width - localWidth - ruleWidth
-        - gaugesSpace - dividerSpace - grokSepSpace - kimiSepSpace - zcodeSepSpace)
+        - gaugesSpace - dividerSpace - grokSepSpace - kimiSepSpace - zcodeSepSpace - agySepSpace)
       // Keep the pair's added lanes narrow, but never reserve more than
       // an equal share when the strip is squeezed.
       readonly property real narrowWidth: Math.min(inner / Math.max(1, root.cloudAgents),
@@ -2226,11 +2275,13 @@ BarWidget {
       readonly property real extraKimiW: root.kimiExtra ? narrowWidth : 0
       // Zcode takes the same narrow band as Kimi and Grok.
       readonly property real extraZcodeW: root.zcodeExtra ? narrowWidth : 0
-      readonly property real pairInner: Math.max(1, inner - extraGrokW - extraKimiW - extraZcodeW)
+      // Google Antigravity takes the same narrow band when the pair fills the strip.
+      readonly property real extraAgyW: root.agyExtra ? narrowWidth : 0
+      readonly property real pairInner: Math.max(1, inner - extraGrokW - extraKimiW - extraZcodeW - extraAgyW)
       // Without the Claude/Codex pair there can still be three or more
       // full lanes. Divide by every visible lane not already reserved above.
       readonly property int fullLaneCount: root.cloudAgents - (root.grokExtra ? 1 : 0)
-        - (root.kimiExtra ? 1 : 0) - (root.zcodeExtra ? 1 : 0)
+        - (root.kimiExtra ? 1 : 0) - (root.zcodeExtra ? 1 : 0) - (root.agyExtra ? 1 : 0)
       readonly property real sideWidth: pairInner / Math.max(1, fullLaneCount)
       readonly property real claudeLaneWidth: !root.showClaude ? 0
         : root.cloudAgents === 1 ? pairInner : sideWidth
@@ -2248,6 +2299,10 @@ BarWidget {
         : root.cloudAgents === 1 ? pairInner
         : root.zcodeExtra ? extraZcodeW
         : sideWidth
+      readonly property real agyLaneWidth: !root.showAgy ? 0
+        : root.cloudAgents === 1 ? pairInner
+        : root.agyExtra ? extraAgyW
+        : sideWidth
 
       // Zone spans, used for both the tinted plates and hit-testing. Derived
       // from the same numbers that lay the lanes out, so a plate can never
@@ -2256,6 +2311,7 @@ BarWidget {
       readonly property real codexGaugeSpace: root.showGauges && root.showCodex ? gaugeGap + gaugeWidth : 0
       readonly property real grokGaugeSpace: root.showGauges && root.showGrok ? gaugeGap + gaugeWidth : 0
       readonly property real kimiGaugeSpace: root.showGauges && root.showKimi ? gaugeGap + gaugeWidth : 0
+      readonly property real agyGaugeSpace: root.showGauges && root.showAgy ? gaugeGap + gaugeWidth : 0
       readonly property real claudeZoneWidth:
         claudeGaugeSpace + claudeLaneWidth + (showDivider ? dividerWidth / 2 : 0)
       readonly property real codexZoneWidth:
@@ -2264,15 +2320,17 @@ BarWidget {
       readonly property real grokZoneWidth:
         grokSepSpace + grokLaneWidth + grokGaugeSpace
       readonly property real kimiZoneStart: grokZoneStart + grokZoneWidth
-      // The half of the rule belongs to whichever cloud lane is last: Kimi
-      // when zcode is hidden, zcode when it is not. Giving it to both moved
-      // the local plate on machines that have never run zcode.
+      // The half of the rule belongs to whichever cloud lane is last: Kimi,
+      // Zcode, or Antigravity. Giving it to more than one shifts the local plate.
       readonly property real kimiZoneWidth:
-        kimiSepSpace + kimiLaneWidth + kimiGaugeSpace + (root.showZcode ? 0 : ruleWidth / 2)
+        kimiSepSpace + kimiLaneWidth + kimiGaugeSpace + (root.showZcode || root.showAgy ? 0 : ruleWidth / 2)
       readonly property real zcodeZoneStart: kimiZoneStart + kimiZoneWidth
       readonly property real zcodeZoneWidth: root.showZcode
-        ? zcodeSepSpace + zcodeLaneWidth + ruleWidth / 2 : 0
-      readonly property real localZoneStart: zcodeZoneStart + zcodeZoneWidth
+        ? zcodeSepSpace + zcodeLaneWidth + (root.showAgy ? 0 : ruleWidth / 2) : 0
+      readonly property real agyZoneStart: zcodeZoneStart + zcodeZoneWidth
+      readonly property real agyZoneWidth: root.showAgy
+        ? agySepSpace + agyLaneWidth + agyGaugeSpace + ruleWidth / 2 : 0
+      readonly property real localZoneStart: agyZoneStart + agyZoneWidth
       readonly property real localZoneWidth: Math.max(0, width - localZoneStart)
 
       function zoneAt(x) {
@@ -2280,8 +2338,10 @@ BarWidget {
         if (root.showCodex && x < grokZoneStart) return root.zoneCodex
         if (root.showGrok && x < kimiZoneStart) return root.zoneGrok
         if (root.showKimi && x < zcodeZoneStart) return root.zoneKimi
-        if (root.showZcode && (!root.showLocal || x < localZoneStart)) return root.zoneZcode
+        if (root.showZcode && x < agyZoneStart) return root.zoneZcode
+        if (root.showAgy && (!root.showLocal || x < localZoneStart)) return root.zoneAgy
         if (root.showLocal) return root.zoneLocal
+        if (root.showAgy) return root.zoneAgy
         if (root.showZcode) return root.zoneZcode
         if (root.showKimi) return root.zoneKimi
         if (root.showGrok) return root.zoneGrok
@@ -2300,6 +2360,7 @@ BarWidget {
           { zone: root.zoneGrok, from: graph.grokZoneStart, span: graph.grokZoneWidth, on: root.showGrok },
           { zone: root.zoneKimi, from: graph.kimiZoneStart, span: graph.kimiZoneWidth, on: root.showKimi },
           { zone: root.zoneZcode, from: graph.zcodeZoneStart, span: graph.zcodeZoneWidth, on: root.showZcode },
+          { zone: root.zoneAgy, from: graph.agyZoneStart, span: graph.agyZoneWidth, on: root.showAgy },
           { zone: root.zoneLocal, from: graph.localZoneStart, span: graph.localZoneWidth, on: root.showLocal }
         ]
         delegate: Item {
@@ -2583,6 +2644,46 @@ BarWidget {
         levelAt: function(i) { return root.zcodeLevel(i) }
       }
 
+      Item {
+        id: agySeparator
+        visible: root.agyExtra
+        width: root.agyExtra ? graph.grokSep : 0
+        height: parent.height
+        anchors.left: root.showZcode ? zcodeLane.right
+          : root.showKimi ? (root.showGauges ? kimiGauge.right : kimiLane.right)
+          : (root.showGauges ? grokGauge.right : grokLane.right)
+        anchors.verticalCenter: parent.verticalCenter
+      }
+
+      ThermalLane {
+        id: agyLane
+        visible: root.showAgy
+        width: graph.agyLaneWidth
+        height: parent.height
+        anchors.left: agySeparator.right
+        anchors.verticalCenter: parent.verticalCenter
+        count: root.cellCount
+        cold: root.agyCold; warm: root.agyWarm; hot: root.agyHot
+        newestLast: true
+        flash: root.agyFlash
+        phaseSign: 1
+        levelAt: function(i) { return root.agyLevel(i) }
+      }
+
+      QuotaGauge {
+        id: agyGauge
+        visible: root.showGauges && root.showAgy
+        width: visible ? graph.gaugeWidth : 0
+        height: parent.height
+        anchors.left: agyLane.right
+        anchors.leftMargin: visible ? graph.gaugeGap : 0
+        anchors.verticalCenter: parent.verticalCenter
+        percent: root.svc ? Math.min(1, root.svc.agyQuota) : -1
+        ratio: root.svc && root.svc.agyQuotaPace ? Number(root.svc.agyQuotaPace.ratio) : -1
+        elapsed: root.svc && root.svc.agyQuotaPace ? Number(root.svc.agyQuotaPace.elapsed) : -1
+        accent: root.agyHot
+      }
+
       Rectangle {
         id: grokWave
         visible: root.grokFlash > 0.01
@@ -2624,7 +2725,8 @@ BarWidget {
         // after Kimi, so anchoring here to Grok alone painted the local lane
         // over Kimi's cells whenever both were on, while the tooltip still
         // named Kimi.
-        anchors.left: root.showZcode ? zcodeLane.right
+        anchors.left: root.showAgy ? (root.showGauges ? agyGauge.right : agyLane.right)
+          : root.showZcode ? zcodeLane.right
           : root.showKimi ? (root.showGauges ? kimiGauge.right : kimiLane.right)
           : (root.showGauges ? grokGauge.right : grokLane.right)
         anchors.verticalCenter: parent.verticalCenter

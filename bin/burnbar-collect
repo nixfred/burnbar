@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""burnbar-collect: buckets Claude + Codex + Grok token burn into a rolling window.
+"""burnbar-collect: buckets Claude + Codex + Grok + Kimi + Zcode + Antigravity token burn into a rolling window.
 
 Reads the raw agent transcripts (the only place per-turn token deltas carry
 timestamps) and writes one small JSON the QML widget watches.
@@ -30,6 +30,13 @@ Grok:    ~/.grok/sessions/**/updates.jsonl   _meta.totalTokens is the running
          contribute nothing. Plan limits come from the latest
          "billing: fetched credits config" line in ~/.grok/logs/unified.jsonl
          (same source pi.agents uses), falling back to agents/usage/grok.json.
+
+Agy:     ~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl
+         Each completed model step carries created_at, model, input_tokens,
+         output_tokens, cache_read_tokens (and optional cache_write_tokens), or
+         nested usage with Gemini prompt/candidates/cached/thoughts counts.
+         Plan limits, tier and signed-in account come from agents/usage/agy.json
+         maintained by omarchy-agent-usage-agy.
 
 Local:   the ollama-meter journal on the box that runs Ollama (nano, a
          Jetson), read over ssh. Ollama persists no per-request token counts
@@ -82,6 +89,10 @@ CODEX_ROOT = HOME / ".codex" / "sessions"
 # store is a different shape and is not read: the rollout store is the
 # lane's root.
 ZCODE_ROOT = HOME / ".zcode" / "cli" / "rollout"
+# Google Antigravity CLI keeps one compact transcript.jsonl per conversation
+# under ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/.
+AGY_DIR = Path(os.environ.get("AGY_DIR") or HOME / ".gemini" / "antigravity-cli")
+AGY_ROOT = AGY_DIR / "brain"
 GROK_HOME = Path(os.environ.get("GROK_HOME") or HOME / ".grok")
 GROK_ROOT = GROK_HOME / "sessions"
 GROK_LOG = GROK_HOME / "logs" / "unified.jsonl"
@@ -126,7 +137,7 @@ def str_arg(flag, fallback, limit=64):
     return fallback
 
 
-USAGE = """burnbar-collect: bucket Claude, Codex, Grok and Zcode token burn into a rolling window.
+USAGE = """burnbar-collect: bucket Claude, Codex, Grok, Kimi, Zcode and Antigravity token burn into a rolling window.
 
 usage: burnbar-collect [--window MIN] [--buckets N] [--no-local]
                        [--meter-host HOST] [--meter-unit UNIT] [--hex-url URL] [--print]
@@ -145,7 +156,7 @@ clamp to the bounds above; an unrecognised flag is ignored rather than fatal,
 because a collector that exits leaves the widget with an empty strip.
 
 environment: BURNBAR_LOCAL_HOST, BURNBAR_METER_UNIT, BURNBAR_NO_LOCAL=1,
-             BURNBAR_LOCAL_LEDGER, BURNBAR_HEX_URL, GROK_HOME,
+             BURNBAR_LOCAL_LEDGER, BURNBAR_HEX_URL, GROK_HOME, AGY_DIR,
              BURNBAR_NOW_MS (tests pin the clock)
 """
 
@@ -191,7 +202,7 @@ t5 = now_ms - 5 * 60_000
 t60 = now_ms - 60 * 60_000
 
 buckets = [{"t": grid_start + i * BUCKET_MS, "claude": 0, "codex": 0, "grok": 0, "kimi": 0,
-            "zcode": 0, "local": 0, "hex": 0, "hexGb": 0}
+            "zcode": 0, "agy": 0, "local": 0, "hex": 0, "hexGb": 0}
            for i in range(BUCKETS)]
 
 
@@ -551,6 +562,86 @@ def zcode_extract(line, state):
         return None
 
 
+RE_AGY_MODEL_SEL = re.compile(r"Model Selection` (?:from .+? )?to (.+?)\.(?:\s|$|<)")
+
+
+def agy_model_key(name):
+    key = re.sub(r"[\s_]+", "-", re.sub(r"[()]", " ", str(name or "")).strip().lower())
+    return re.sub(r"-+", "-", key).strip("-")[:64]
+
+
+def agy_extract(line, state):
+    """One line of an Antigravity CLI transcript.jsonl.
+
+    Model steps carry created_at, model, and either top-level input_tokens /
+    output_tokens / cache_read_tokens / cache_write_tokens (where input_tokens
+    already excludes cache reads) or a nested usage dict with Gemini
+    prompt_token_count / cached_content_token_count / candidates_token_count /
+    thoughts_token_count. Model selection lines update state["model"] so later
+    steps without a model field still attribute cleanly.
+    """
+    if not any(k in line for k in ("_tokens", "token_count", "Model Selection", '"model"')):
+        return None
+    try:
+        d = json.loads(line)
+        if not isinstance(d, dict):
+            return None
+        model = ""
+        for field in ("model", "model_name", "model_id"):
+            val = d.get(field)
+            if isinstance(val, str):
+                mk = agy_model_key(val)
+                if mk:
+                    model = mk
+                    break
+        if not model:
+            content = d.get("content")
+            if isinstance(content, str) and "Model Selection" in content:
+                m = RE_AGY_MODEL_SEL.search(content)
+                if m:
+                    model = agy_model_key(m.group(1))
+        if model:
+            state["model"] = model
+        else:
+            model = str(state.get("model") or "agy")[:64]
+
+        usage = d.get("usage")
+        sources = ([usage] if isinstance(usage, dict) else []) + [d]
+        split = None
+        for src in sources:
+            if "prompt_token_count" in src or "candidates_token_count" in src:
+                prompt = count(src.get("prompt_token_count"))
+                cached = count(src.get("cached_content_token_count"))
+                cand = count(src.get("candidates_token_count"))
+                thoughts = count(src.get("thoughts_token_count"))
+                if any(p is None for p in (prompt, cached, cand, thoughts)):
+                    return None
+                if cached > prompt:
+                    return None
+                split = [prompt - cached, 0, cand + thoughts, cached]
+                break
+            if any(k in src for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")):
+                inp = count(src.get("input_tokens"))
+                out = count(src.get("output_tokens"))
+                cr = count(src.get("cache_read_tokens"))
+                cw = count(src.get("cache_write_tokens"))
+                if any(p is None for p in (inp, out, cr, cw)):
+                    return None
+                split = [inp, cw, out, cr]
+                break
+        if split is None or sum(split) == 0:
+            return None
+        ts = parse_ts(d.get("created_at") or d.get("timestamp"))
+        if ts is None:
+            return None
+        step_idx = d.get("step_index")
+        sid = str(step_idx)[:32] if isinstance(step_idx, int) and not isinstance(step_idx, bool) and step_idx >= 0 else ""
+        tokens = split[0] + split[1] + split[2]
+        return [ts, tokens, sid, model, split]
+    except MALFORMED:
+        return None
+
+
 # ── aggregation ──────────────────────────────────────────────────────────────
 class Agent:
     def __init__(self, key):
@@ -885,6 +976,35 @@ if cache:
 zcode.files = len(touched)
 
 
+# ── Google Antigravity (~/.gemini/antigravity-cli/brain) ─────────────────────
+# Each conversation writes one compact transcript.jsonl beside its logs.
+# step_index is unique per file; deduping per file keeps the largest revision
+# if a step is ever updated in place.
+agy = Agent("agy")
+touched = set()
+for f in walk(AGY_ROOT, lambda n: n == "transcript.jsonl"):
+    file_best = {}
+    file_anon = []
+    for pt in scan(f, agy_extract):
+        try:
+            sid = pt[2] if len(pt) > 2 else ""
+        except Exception:
+            continue
+        if not sid:
+            file_anon.append(pt)
+            continue
+        held = file_best.get(sid)
+        if held is None or pt[1] > held[1] or (pt[1] == held[1] and pt[0] > held[0]):
+            file_best[sid] = pt
+    for pt in list(file_best.values()) + file_anon:
+        try:
+            if agy.add(pt):
+                touched.add(f)
+        except Exception:
+            continue
+agy.files = len(touched)
+
+
 # Grok's billing snapshots are the one place it names the plan, so one read per
 # run answers both the weekly figure and the plan.
 GROK_BILLING = {"done": False, "entries": None}
@@ -1156,6 +1276,17 @@ def kimi_configured():
     return False
 
 
+def agy_usage_present():
+    """True when omarchy-agent-usage-agy has recorded a signed-in Antigravity
+    account or local history, even before this machine writes a transcript."""
+    try:
+        raw = json.loads((USAGE_DIR / "agy.json").read_text(errors="replace"))
+    except (OSError, ValueError, TypeError):
+        return False
+    return isinstance(raw, dict) and (raw.get("ready") is True or bool(raw.get("limits")))
+
+
+agy_present = agent_present(AGY_ROOT, lambda n: n == "transcript.jsonl") or agy.total > 0 or agy_usage_present()
 kimi_present = kimi_seen or kimi.total > 0 or kimi_configured()
 if not grok_present and GROK_LOG.is_file():
     grok_present = True
@@ -2005,6 +2136,13 @@ def with_limits(agent_payload, agent_name):
     return agent_payload
 
 
+def with_agy_limits(agent_payload):
+    with_limits(agent_payload, "agy")
+    raw = read_json_object(USAGE_DIR / "agy.json")
+    agent_payload["planTier"] = str(raw.get("tierLabel") or "")[:40]
+    return agent_payload
+
+
 # Kimi's tier changes about never, and this runs on a 5-second loop, so it is
 # fetched at most twice a day and a failure keeps the last known answer.
 KIMI_PLAN_TTL_MS = 12 * 3600 * 1000
@@ -2341,6 +2479,12 @@ def kimi_account():
     return clean_account(read_json_object(OUT_DIR / "kimi-plan.json").get("account")), ""
 
 
+def agy_account():
+    """omarchy-agent-usage-agy records the signed-in Google email in
+    agents/usage/agy.json without touching or copying any OAuth tokens."""
+    return clean_account(read_json_object(USAGE_DIR / "agy.json").get("accountName")), ""
+
+
 def safe_account(reader):
     """An identity file that will not parse must never cost a collection."""
     try:
@@ -2532,7 +2676,7 @@ hex_models = {(k[4:] if k.startswith("hex:") else k): v for k, v in hex_box.by_m
 refresh_kimi_plan()
 refresh_kimi_usage()
 PACE["samples"] = load_samples()
-all_burn = claude.total + codex.total + grok.total + kimi.total + zcode.total + local.total
+all_burn = claude.total + codex.total + grok.total + kimi.total + zcode.total + agy.total + local.total
 payload = {
     "generatedAt": now_ms,
     "windowMinutes": WINDOW_MIN,
@@ -2554,6 +2698,7 @@ payload = {
     # limitsLive false keeps the panel from demanding a measurement time for
     # figures that were never claimed to exist.
     "zcode": with_pace(dict(zcode.payload(), limitsLive=False), "zcode"),
+    "agy": with_pace(with_agy_limits(agy.payload()), "agy"),
     # Local tokens over the same exact window, and the share of everything
     # that burned on this machine which never went to a frontier model.
     "local": dict(local.payload(), available=local_available, reason=local_reason,
@@ -2572,6 +2717,7 @@ payload = {
         "grok": grok_present,
         "kimi": kimi_present,
         "zcode": zcode_present,
+        "agy": agy_present,
     },
 }
 
@@ -2579,7 +2725,7 @@ payload = {
 # Who is signed in, per subscription. Zcode has no documented identity file, so
 # its card stays quiet rather than guess.
 for _name, _reader in (("claude", claude_account), ("codex", codex_account), ("grok", grok_account),
-                       ("kimi", kimi_account), ("zcode", lambda: ("", ""))):
+                       ("kimi", kimi_account), ("zcode", lambda: ("", "")), ("agy", agy_account)):
     payload[_name]["accountLabel"], payload[_name]["accountDetail"] = safe_account(_reader)
 
 

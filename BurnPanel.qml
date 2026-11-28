@@ -45,7 +45,8 @@ Panel {
     if (s && s.grokPresent) out.push({ id: "grok", label: "Grok", accent: w.grokHot, note: paceNote("grok") })
     if (s && s.kimiPresent) out.push({ id: "kimi", label: "Kimi", accent: w.kimiHot, note: paceNote("kimi") })
     if (s && s.zcodePresent) out.push({ id: "zcode", label: "Zcode", accent: w.zcodeHot, note: paceNote("zcode") })
-    if (s && s.hasComputeGpu) out.push({ id: "local", label: "Local GPU", accent: w.localHot, note: "" })
+    if (s && s.agyPresent) out.push({ id: "agy", label: "Antigravity", accent: w.agyHot, note: paceNote("agy") })
+    if (s && s.localEnabled && s.hasComputeGpu) out.push({ id: "local", label: "Local GPU", accent: w.localHot, note: "" })
     var lanes = w.focusLanes || []
     // With nothing singled out every subscription IS showing, so every box is
     // ticked: a row of empty boxes under a ticked "All" reads as a contradiction.
@@ -160,6 +161,7 @@ Panel {
     function onClaudePulseChanged() { if (panel.opened) chartImpact.restart() }
     function onCodexPulseChanged() { if (panel.opened) chartImpact.restart() }
     function onGrokPulseChanged() { if (panel.opened) chartImpact.restart() }
+    function onAgyPulseChanged() { if (panel.opened) chartImpact.restart() }
   }
 
   // Left→right stagger for a row of n bars.
@@ -325,6 +327,7 @@ Panel {
       : agent === "grok" ? svc.grokTrailing5
       : agent === "kimi" ? svc.kimiTrailing5
       : agent === "zcode" ? svc.zcodeTrailing5
+      : agent === "agy" ? svc.agyTrailing5
       : agent === "hex" ? svc.hexTrailing5
       : svc.localTokensTrailing5
   }
@@ -335,6 +338,7 @@ Panel {
       : agent === "grok" ? svc.grokTrailing60
       : agent === "kimi" ? svc.kimiTrailing60
       : agent === "zcode" ? svc.zcodeTrailing60
+      : agent === "agy" ? svc.agyTrailing60
       : agent === "hex" ? svc.hexTrailing60
       : svc.localTokensTrailing60
   }
@@ -345,6 +349,7 @@ Panel {
       : agent === "grok" ? svc.grokTotal
       : agent === "kimi" ? svc.kimiTotal
       : agent === "zcode" ? svc.zcodeTotal
+      : agent === "agy" ? svc.agyTotal
       : agent === "hex" ? svc.hexTotal
       : svc.localTokensTotal
   }
@@ -357,6 +362,7 @@ Panel {
   readonly property bool showGrok: widget.showGrok
   readonly property bool showKimi: widget.showKimi
   readonly property bool showZcode: widget.showZcode
+  readonly property bool showAgy: widget.showAgy
   // The lane needs burn to draw; a plan row only needs a plan. Kimi's tier
   // comes back from /me, so the subscription is known before a single token
   // has gone through it.
@@ -887,23 +893,23 @@ Panel {
     return (v === undefined || v === null) ? fallback : v
   }
   function agentName(a) {
-    return a === "claude" ? "Claude" : a === "codex" ? "Codex" : a === "grok" ? "Grok" : a === "kimi" ? "Kimi" : a === "zcode" ? "Zcode" : a === "hex" ? "Hex" : "Kimi"
+    return a === "claude" ? "Claude" : a === "codex" ? "Codex" : a === "grok" ? "Grok" : a === "kimi" ? "Kimi" : a === "zcode" ? "Zcode" : a === "agy" ? "Antigravity" : a === "hex" ? "Hex" : "Kimi"
   }
   function agentHot(a) {
     var w = panel.widget
-    return a === "claude" ? w.claudeHot : a === "codex" ? w.codexHot : a === "grok" ? w.grokHot : a === "kimi" ? w.kimiHot : a === "zcode" ? w.zcodeHot : a === "hex" ? w.hexHot : w.kimiHot
+    return a === "claude" ? w.claudeHot : a === "codex" ? w.codexHot : a === "grok" ? w.grokHot : a === "kimi" ? w.kimiHot : a === "zcode" ? w.zcodeHot : a === "agy" ? w.agyHot : a === "hex" ? w.hexHot : w.kimiHot
   }
   function agentWarm(a) {
     var w = panel.widget
-    return a === "claude" ? w.claudeWarm : a === "codex" ? w.codexWarm : a === "grok" ? w.grokWarm : a === "kimi" ? w.kimiWarm : a === "zcode" ? w.zcodeWarm : a === "hex" ? w.hexWarm : w.kimiWarm
+    return a === "claude" ? w.claudeWarm : a === "codex" ? w.codexWarm : a === "grok" ? w.grokWarm : a === "kimi" ? w.kimiWarm : a === "zcode" ? w.zcodeWarm : a === "agy" ? w.agyWarm : a === "hex" ? w.hexWarm : w.kimiWarm
   }
   function agentCold(a) {
     var w = panel.widget
-    return a === "claude" ? w.claudeCold : a === "codex" ? w.codexCold : a === "grok" ? w.grokCold : a === "kimi" ? w.kimiCold : a === "zcode" ? w.zcodeCold : a === "hex" ? w.hexCold : w.kimiCold
+    return a === "claude" ? w.claudeCold : a === "codex" ? w.codexCold : a === "grok" ? w.grokCold : a === "kimi" ? w.kimiCold : a === "zcode" ? w.zcodeCold : a === "agy" ? w.agyCold : a === "hex" ? w.hexCold : w.kimiCold
   }
   function agentShown(a) {
     return a === "claude" ? showClaude : a === "codex" ? showCodex
-      : a === "grok" ? showGrok : a === "kimi" ? showKimi : a === "zcode" ? showZcode : a === "hex" ? hexShown : false
+      : a === "grok" ? showGrok : a === "kimi" ? showKimi : a === "zcode" ? showZcode : a === "agy" ? showAgy : a === "hex" ? hexShown : false
   }
   // hex: a shared Ollama box this machine only calls over HTTP. Shown once it
   // has logged a request or Burn Bar was told where it lives, and independent
@@ -937,11 +943,13 @@ Panel {
     return ""
   }
   readonly property int cardCount: (showClaude ? 1 : 0) + (showCodex ? 1 : 0) + (showGrok ? 1 : 0)
-    + (showKimi ? 1 : 0) + (showZcode ? 1 : 0) + (showLocal ? 1 : 0) + (hexShown ? 1 : 0)
+    + (showKimi ? 1 : 0) + (showZcode ? 1 : 0) + (showAgy ? 1 : 0) + (showLocal ? 1 : 0) + (hexShown ? 1 : 0)
 
   // The 5-hour window is opt-in here: the weekly and monthly windows are the
   // ones that usually end a working day. With the switch off, Claude's still
   // shows on its card while it is the one about to run out (shortWindow below).
+  // Google AI Ultra exposes only a 5-hour session window, so agy keeps it when
+  // no longer window exists.
   function isSessionWindow(label) { return /session|5-hour/i.test(String(label || "")) }
   function agentWindows(a) {
     var rows = sv(a, "Limits", []) || []
@@ -950,6 +958,7 @@ Panel {
       if (!panel.showSessionWindows && isSessionWindow(rows[i].label)) continue
       out.push(rows[i])
     }
+    if (out.length === 0 && a === "agy" && rows.length > 0) return rows
     return out
   }
   // The window a card is ABOUT: the weekly one where there is one, otherwise
@@ -1416,7 +1425,7 @@ Panel {
     readonly property var models: panel.sortedModels(warmMode ? panel.sv("hex", "WarmMs", ({}))
       : hexAll ? panel.hexAllTable("byModel") : panel.sv(agent, "ByModel", ({})))
     readonly property real modelTotal: warmMode ? panel.hexWarmSum() : total
-    readonly property string tier: (agent === "kimi" || agent === "grok") ? String(panel.sv(agent, "PlanTier", "")) : ""
+    readonly property string tier: (agent === "kimi" || agent === "grok" || agent === "agy") ? String(panel.sv(agent, "PlanTier", "")) : ""
     // Who this subscription is signed in to. Fred, 2026-10-13: people run more than
     // one subscription and want to see which login each card is reading.
     readonly property string account: panel.widget.showAccounts ? String(panel.sv(agent, "Account", "")) : ""
@@ -1638,7 +1647,7 @@ Panel {
           anchors.right: parent.right
           spacing: Style.space(10)
           Counter {
-            target: card.agent === "hex" ? panel.svc.hexResidentGb : card.budgetHero ? Number(card.primary.percent) * 100 : card.total
+            target: card.agent === "hex" ? Number(panel.sv("hex", "ResidentGb", 0)) : card.budgetHero ? Number(card.primary.percent) * 100 : card.total
             format: card.agent === "hex" ? function(v) { return Math.round(v) + " GB" }
               : card.budgetHero ? function(v) { return Math.round(v) + "%" } : panel.widget.compact
             color: card.budgetHero ? (card.verdict.word !== "" ? card.verdict.color : card.accent) : card.accent
@@ -1653,7 +1662,7 @@ Panel {
               Layout.fillWidth: true
               font.bold: true
               color: panel.foreground
-              text: card.agent === "hex" ? "resident now  ·  " + panel.hexWarmCount + " warm of " + panel.svc.hexInstalled + " installed"
+              text: card.agent === "hex" ? "resident now  ·  " + panel.hexWarmCount + " warm of " + panel.sv("hex", "Installed", 0) + " installed"
                 : card.budgetHero
                 ? "of " + panel.windowShort(card.primary.label) + " budget spent"
                 : "tokens  ·  last " + panel.widget.windowLabel(panel.windowMinutes)
@@ -1685,7 +1694,7 @@ Panel {
                     + "  ·  resets in " + panel.untilText(card.primary.resetsAt)
                 if (card.agent === "hex")
                   return panel.hexState() !== "" ? panel.hexState()
-                    : panel.svc.hexDiskGb + " GB installed  ·  ollama " + panel.svc.hexVersion + "  ·  all clients"
+                    : panel.sv("hex", "DiskGb", 0) + " GB installed  ·  ollama " + panel.sv("hex", "Version", "") + "  ·  all clients"
                 return panel.sv(card.agent, "Turns", 0) + " turns  ·  " + panel.sv(card.agent, "Sessions", 0) + " sessions"
               }
             }
@@ -1812,11 +1821,33 @@ Panel {
         visible: card.agent === "hex"
         Layout.fillWidth: true
         spacing: Style.space(8)
-        MiniStat { label: "PEAK GB"; value: panel.svc.hexPeakGb; tone: card.accent }
-        MiniStat { label: "SWAPS"; value: panel.svc.hexSwaps }
-        MiniStat { label: "BUSY %"; value: panel.svc.hexBusyPct }
+        MiniStat { label: "PEAK GB"; value: Number(panel.sv("hex", "PeakGb", 0)); tone: card.accent }
+        MiniStat { label: "SWAPS"; value: Number(panel.sv("hex", "Swaps", 0)) }
+        MiniStat { label: "BUSY %"; value: Number(panel.sv("hex", "BusyPct", 0)) }
       }
-      BurnBars { agent: "hex"; series: "hexGb"; seriesPeak: panel.svc.hexPeakGb; visible: card.agent === "hex" }
+      BurnBars { agent: "hex"; series: "hexGb"; seriesPeak: Number(panel.sv("hex", "PeakGb", 0)); visible: card.agent === "hex" }
+
+      // Currently loaded models on hex (merged from the duplicate local GPU card).
+      Caption {
+        visible: card.agent === "hex" && panel.hexWarmCount > 0
+        Layout.fillWidth: true
+        color: card.accent
+        font.bold: true
+        text: {
+          void panel.tick
+          var rows = panel.svc && panel.svc.hexBoxLoaded ? panel.svc.hexBoxLoaded : []
+          var parts = []
+          for (var i = 0; i < Math.min(2, rows.length); i++) {
+            var m = rows[i]
+            var piece = panel.plainText(m.name, 28)
+            if (Number(m.vramGb) > 0) piece += " " + Number(m.vramGb).toFixed(1) + "GB"
+            if (Number(m.expiresAt) > 0) piece += " (" + panel.untilText(new Date(Number(m.expiresAt)).toISOString()) + ")"
+            parts.push(piece)
+          }
+          if (rows.length > 2) parts.push("+" + (rows.length - 2) + " more")
+          return "WARM NOW  ·  " + parts.join("  ·  ")
+        }
+      }
 
       RowLayout {
         visible: card.active && card.agent !== "hex"
@@ -1837,8 +1868,8 @@ Panel {
           text: card.agent === "hex"
             ? (card.hexAll ? panel.svc.hexAll.requests : panel.sv("hex", "Turns", 0)) + " requests"
               + (card.hexAll && panel.svc.hexAll.errors > 0 ? " (" + panel.svc.hexAll.errors + " failed)" : "")
-              + ((card.hexAll ? panel.svc.hexAll.tokPerSec : panel.svc.hexTokPerSec) > 0
-                  ? "  ·  " + Number(card.hexAll ? panel.svc.hexAll.tokPerSec : panel.svc.hexTokPerSec).toFixed(0) + " tok/s" : "")
+              + ((card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))) > 0
+                  ? "  ·  " + Number(card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))).toFixed(0) + " tok/s" : "")
             : "cache read " + panel.widget.compact(card.split.cacheRead || 0) + "  ·  "
             + Math.round(panel.cacheShare(card.split) * 100) + "% of input"
           color: card.accent
@@ -2307,33 +2338,40 @@ Panel {
                 + (panel.showCodex ? panel.svc.codexTurns : 0)
                 + (panel.showGrok ? panel.svc.grokTurns : 0)
                 + (panel.showKimi ? panel.svc.kimiTurns : 0)
-                + (panel.showZcode ? panel.svc.zcodeTurns : 0) : 0)) + " turns  ·  "
+                + (panel.showZcode ? panel.svc.zcodeTurns : 0)
+                + (panel.showAgy ? panel.svc.agyTurns : 0) : 0)) + " turns  ·  "
             + ((panel.svc
               ? (panel.showClaude ? panel.svc.claudeSessions : 0)
                 + (panel.showCodex ? panel.svc.codexSessions : 0)
                 + (panel.showGrok ? panel.svc.grokSessions : 0)
                 + (panel.showKimi ? panel.svc.kimiSessions : 0)
-                + (panel.showZcode ? panel.svc.zcodeSessions : 0) : 0)) + " sessions"
-            + (panel.showLocal && panel.localTokens ? "  ·  " + Math.round(panel.offload * 100) + "% kept on " + panel.boxName : "")
+                + (panel.showZcode ? panel.svc.zcodeSessions : 0)
+                + (panel.showAgy ? panel.svc.agySessions : 0) : 0)) + " sessions"
+            + (panel.showLocal && panel.localTokens ? "  ·  " + Math.round(panel.offload * 100) + "% kept on " + panel.boxName
+              : !panel.showLocal && panel.hexShown && panel.svc && panel.svc.hexTurns > 0
+                ? "  ·  " + Math.round(panel.svc.hexShare * 100) + "% kept on hex" : "")
           detail: panel.svc
             ? panel.widget.compact(
                 (panel.showClaude ? panel.rateNow("claude") : 0)
                 + (panel.showCodex ? panel.rateNow("codex") : 0)
                 + (panel.showGrok ? panel.rateNow("grok") : 0)
                 + (panel.showKimi ? panel.rateNow("kimi") : 0)
-                + (panel.showZcode ? panel.rateNow("zcode") : 0)) + "/min last 5m  ·  "
+                + (panel.showZcode ? panel.rateNow("zcode") : 0)
+                + (panel.showAgy ? panel.rateNow("agy") : 0)) + "/min last 5m  ·  "
               + panel.widget.compact(
                 (panel.showClaude ? panel.rateHour("claude") : 0)
                 + (panel.showCodex ? panel.rateHour("codex") : 0)
                 + (panel.showGrok ? panel.rateHour("grok") : 0)
                 + (panel.showKimi ? panel.rateHour("kimi") : 0)
-                + (panel.showZcode ? panel.rateHour("zcode") : 0)) + "/min last hour  ·  "
+                + (panel.showZcode ? panel.rateHour("zcode") : 0)
+                + (panel.showAgy ? panel.rateHour("agy") : 0)) + "/min last hour  ·  "
               + "active " + panel.agoText(Math.max(
                 panel.showClaude ? panel.svc.claudeLastAt : 0,
                 panel.showCodex ? panel.svc.codexLastAt : 0,
                 panel.showGrok ? panel.svc.grokLastAt : 0,
                 panel.showKimi ? panel.svc.kimiLastAt : 0,
-                panel.showZcode ? panel.svc.zcodeLastAt : 0))
+                panel.showZcode ? panel.svc.zcodeLastAt : 0,
+                panel.showAgy ? panel.svc.agyLastAt : 0))
             : ""
           foreground: panel.widget.claudeHot
           fontFamily: panel.fontFamily
@@ -2359,7 +2397,8 @@ Panel {
                       + (panel.showCodex ? panel.svc.codexTotal : 0)
                       + (panel.showGrok ? panel.svc.grokTotal : 0)
                       + (panel.showKimi ? panel.svc.kimiTotal : 0)
-                      + (panel.showZcode ? panel.svc.zcodeTotal : 0) : 0
+                      + (panel.showZcode ? panel.svc.zcodeTotal : 0)
+                      + (panel.showAgy ? panel.svc.agyTotal : 0) : 0
                   format: panel.widget.compact
                   color: panel.widget.claudeHot
                   font.pixelSize: Style.font.displayLarge
@@ -2439,7 +2478,7 @@ Panel {
           spacing: Style.space(14)
 
           Repeater {
-            model: ["claude", "codex", "grok", "kimi", "zcode", "hex"]
+            model: ["claude", "codex", "grok", "kimi", "zcode", "agy", "hex"]
             delegate: SubCard {
               required property string modelData
               agent: modelData

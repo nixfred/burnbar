@@ -301,7 +301,7 @@ class CollectorEndToEndTests(Scratch):
 
     def test_the_shape_is_the_same_when_nobody_is_signed_in(self):
         d, _ = self.collect()
-        for agent in ("claude", "codex", "grok", "kimi", "zcode"):
+        for agent in ("claude", "codex", "grok", "kimi", "zcode", "agy"):
             self.assertEqual((d[agent]["accountLabel"], d[agent]["accountDetail"]), ("", ""), agent)
 
     def test_no_secret_reaches_the_output_the_state_directory_or_stderr(self):

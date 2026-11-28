@@ -186,8 +186,14 @@ test('the advice does not flap between two near-equal subs', () => {
 test('local is never a candidate, because it is never offered as one', () => {
   const build = widget.slice(widget.indexOf('function refreshGuidance('));
   const ids = build.slice(0, build.indexOf('guidance = guidePick'));
-  assert.match(ids, /\["claude", "codex", "grok", "kimi"\]/);
+  assert.match(ids, /\["claude", "codex", "grok", "kimi", "agy"\]/);
   assert.doesNotMatch(ids, /"local"/);
+});
+
+test('a 5-hour session window never triggers use-it-or-lose-it urgency', () => {
+  const g = ctx.guidePick([row('agy', 0.10, 0.92, { span: 5 * HOUR }), row('claude', 0.9, 0.5)], '');
+  assert.equal(g.pick, 'agy');
+  assert.equal(g.urgent, false);
 });
 
 test('the card clocks run, and the chip stays short', () => {

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "nixfred.burnbar",
   "name": "Burn Bar",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "author": "nixfred",
   "license": "MIT",
-  "description": "Live thermal heat map of the AIs this machine actually uses (Claude, Codex, Grok, Kimi, and local Ollama when a GPU is present), with budget pacing per subscription, quota gauges, and the share of tokens kept off frontier models.",
+  "description": "Live thermal heat map of the AIs this machine actually uses (Claude, Codex, Grok, Kimi, Zcode, Google Antigravity, and local/shared Ollama), with budget pacing per subscription, quota gauges, and the share of tokens kept off frontier models.",
   "kinds": [
     "service",
     "bar-widget"
@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "Burn Bar",
-    "description": "Token spend as a heat map. Lanes appear for the AIs this machine uses. Claude burns left, Codex right, Grok after Codex, and a live GPU lane only when a discrete GPU is detected.",
+    "description": "Token spend as a heat map. Lanes appear for the AIs this machine uses (Claude, Codex, Grok, Kimi, Zcode, Google Antigravity) plus a shared or local GPU lane.",
     "category": "AI",
     "aliases": [
       "tokens",
@@ -30,7 +30,10 @@
       "usage",
       "quota",
       "grok",
-      "hex"
+      "hex",
+      "antigravity",
+      "agy",
+      "gemini"
     ],
     "allowMultiple": false,
     "defaultSection": "center",

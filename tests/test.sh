@@ -110,9 +110,16 @@ python3 -m unittest discover -s tests -p 'test_zcode.py' -q \
   || fail "Zcode identity and retention"
 ok "Zcode identity, warm cache, local-only roots and retention"
 
+python3 -m unittest discover -s tests -p 'test_agy.py' -q \
+  || fail "Antigravity (agy) transcript, quota, tier and account"
+ok "Antigravity (agy) transcripts, limits, tier and account"
+
 python3 -m unittest discover -s tests -p 'test_hex.py' -q \
   || fail "hex shared-box accounting"
 ok "hex: ledger lines count once, the probe is cached, an unreachable box degrades"
+grep -q 'sameBoxAsHex' Service.qml && grep -q 'sameBoxAsHex' BarWidget.qml \
+  || fail "hex/local duplicate-box guard missing from QML"
+ok "pointing ollamaUrl and hexUrl at the same box merges into one HEX card"
 
 python3 -m unittest discover -s tests -p 'test_meter_usage.py' -q 2>/dev/null \
   || fail "ollama-meter usage endpoint"

@@ -671,12 +671,12 @@ BarWidget {
   // Every lane this machine knows about, in strip order.
   function knownLanes() {
     var out = []
+    if (svc && svc.agyPresent) out.push("agy")
     if (svc && svc.claudePresent) out.push("claude")
     if (svc && svc.codexPresent) out.push("codex")
     if (svc && svc.grokPresent) out.push("grok")
     if (svc && svc.kimiPresent) out.push("kimi")
     if (svc && svc.zcodePresent) out.push("zcode")
-    if (svc && svc.agyPresent) out.push("agy")
     if (svc && svc.localEnabled && svc.hasComputeGpu) out.push("local")
     return out
   }
@@ -1168,7 +1168,7 @@ BarWidget {
     void (svc ? svc.limitsTick : 0)
     void root.buckets
     var now = Date.now(), rows = []
-    var subs = [["claude", showClaude], ["codex", showCodex], ["grok", showGrok], ["kimi", showKimi], ["zcode", showZcode], ["agy", showAgy]]
+    var subs = [["agy", showAgy], ["claude", showClaude], ["codex", showCodex], ["grok", showGrok], ["kimi", showKimi], ["zcode", showZcode]]
     for (var i = 0; i < subs.length; i++)
       if (subs[i][1]) rows.push({ id: subs[i][0], state: paceFlameState(liveFor(subs[i][0], now)), burn: laneBurn(subs[i][0], now) })
     return rows
@@ -2307,46 +2307,50 @@ BarWidget {
       // Zone spans, used for both the tinted plates and hit-testing. Derived
       // from the same numbers that lay the lanes out, so a plate can never
       // drift out from under the instrument it is naming.
+      readonly property real agyGaugeSpace: root.showGauges && root.showAgy ? gaugeWidth + gaugeGap : 0
       readonly property real claudeGaugeSpace: root.showGauges && root.showClaude ? gaugeWidth + gaugeGap : 0
       readonly property real codexGaugeSpace: root.showGauges && root.showCodex ? gaugeGap + gaugeWidth : 0
       readonly property real grokGaugeSpace: root.showGauges && root.showGrok ? gaugeGap + gaugeWidth : 0
       readonly property real kimiGaugeSpace: root.showGauges && root.showKimi ? gaugeGap + gaugeWidth : 0
-      readonly property real agyGaugeSpace: root.showGauges && root.showAgy ? gaugeGap + gaugeWidth : 0
+      readonly property bool agyOnlyCloud: root.showAgy && !root.showClaude && !root.showCodex
+        && !root.showGrok && !root.showKimi && !root.showZcode
+      readonly property real agyZoneStart: 0
+      readonly property real agyZoneWidth: root.showAgy
+        ? agyGaugeSpace + agyLaneWidth + agySepSpace + (agyOnlyCloud ? ruleWidth / 2 : 0) : 0
+      readonly property real claudeZoneStart: agyZoneStart + agyZoneWidth
       readonly property real claudeZoneWidth:
         claudeGaugeSpace + claudeLaneWidth + (showDivider ? dividerWidth / 2 : 0)
+      readonly property real codexZoneStart: claudeZoneStart + claudeZoneWidth
       readonly property real codexZoneWidth:
         (showDivider ? dividerWidth / 2 : 0) + codexLaneWidth + codexGaugeSpace
-      readonly property real grokZoneStart: claudeZoneWidth + codexZoneWidth
+      readonly property real grokZoneStart: codexZoneStart + codexZoneWidth
       readonly property real grokZoneWidth:
         grokSepSpace + grokLaneWidth + grokGaugeSpace
       readonly property real kimiZoneStart: grokZoneStart + grokZoneWidth
-      // The half of the rule belongs to whichever cloud lane is last: Kimi,
-      // Zcode, or Antigravity. Giving it to more than one shifts the local plate.
+      // The half of the rule belongs to whichever cloud lane is last: Zcode,
+      // Kimi, or Antigravity when it is the only cloud lane.
       readonly property real kimiZoneWidth:
-        kimiSepSpace + kimiLaneWidth + kimiGaugeSpace + (root.showZcode || root.showAgy ? 0 : ruleWidth / 2)
+        kimiSepSpace + kimiLaneWidth + kimiGaugeSpace + (root.showZcode || agyOnlyCloud ? 0 : ruleWidth / 2)
       readonly property real zcodeZoneStart: kimiZoneStart + kimiZoneWidth
       readonly property real zcodeZoneWidth: root.showZcode
-        ? zcodeSepSpace + zcodeLaneWidth + (root.showAgy ? 0 : ruleWidth / 2) : 0
-      readonly property real agyZoneStart: zcodeZoneStart + zcodeZoneWidth
-      readonly property real agyZoneWidth: root.showAgy
-        ? agySepSpace + agyLaneWidth + agyGaugeSpace + ruleWidth / 2 : 0
-      readonly property real localZoneStart: agyZoneStart + agyZoneWidth
+        ? zcodeSepSpace + zcodeLaneWidth + ruleWidth / 2 : 0
+      readonly property real localZoneStart: zcodeZoneStart + zcodeZoneWidth
       readonly property real localZoneWidth: Math.max(0, width - localZoneStart)
 
       function zoneAt(x) {
-        if (root.showClaude && x < claudeZoneWidth) return root.zoneClaude
+        if (root.showAgy && x < claudeZoneStart) return root.zoneAgy
+        if (root.showClaude && x < codexZoneStart) return root.zoneClaude
         if (root.showCodex && x < grokZoneStart) return root.zoneCodex
         if (root.showGrok && x < kimiZoneStart) return root.zoneGrok
         if (root.showKimi && x < zcodeZoneStart) return root.zoneKimi
-        if (root.showZcode && x < agyZoneStart) return root.zoneZcode
-        if (root.showAgy && (!root.showLocal || x < localZoneStart)) return root.zoneAgy
+        if (root.showZcode && (!root.showLocal || x < localZoneStart)) return root.zoneZcode
         if (root.showLocal) return root.zoneLocal
-        if (root.showAgy) return root.zoneAgy
         if (root.showZcode) return root.zoneZcode
         if (root.showKimi) return root.zoneKimi
         if (root.showGrok) return root.zoneGrok
         if (root.showCodex) return root.zoneCodex
-        return root.showClaude ? root.zoneClaude : root.zoneNone
+        if (root.showClaude) return root.zoneClaude
+        return root.showAgy ? root.zoneAgy : root.zoneNone
       }
 
       // Tinted plates: the cheapest possible answer to "where does Claude end
@@ -2355,12 +2359,12 @@ BarWidget {
       // the tooltip is talking about.
       Repeater {
         model: [
-          { zone: root.zoneClaude, from: 0, span: graph.claudeZoneWidth, on: root.showClaude },
-          { zone: root.zoneCodex, from: graph.claudeZoneWidth, span: graph.codexZoneWidth, on: root.showCodex },
+          { zone: root.zoneAgy, from: graph.agyZoneStart, span: graph.agyZoneWidth, on: root.showAgy },
+          { zone: root.zoneClaude, from: graph.claudeZoneStart, span: graph.claudeZoneWidth, on: root.showClaude },
+          { zone: root.zoneCodex, from: graph.codexZoneStart, span: graph.codexZoneWidth, on: root.showCodex },
           { zone: root.zoneGrok, from: graph.grokZoneStart, span: graph.grokZoneWidth, on: root.showGrok },
           { zone: root.zoneKimi, from: graph.kimiZoneStart, span: graph.kimiZoneWidth, on: root.showKimi },
           { zone: root.zoneZcode, from: graph.zcodeZoneStart, span: graph.zcodeZoneWidth, on: root.showZcode },
-          { zone: root.zoneAgy, from: graph.agyZoneStart, span: graph.agyZoneWidth, on: root.showAgy },
           { zone: root.zoneLocal, from: graph.localZoneStart, span: graph.localZoneWidth, on: root.showLocal }
         ]
         delegate: Item {
@@ -2399,13 +2403,52 @@ BarWidget {
         }
       }
 
-      // Claude weekly fuel gauge, far left, outermost.
+      // Google Antigravity quota gauge and lane, far left.
+      QuotaGauge {
+        id: agyGauge
+        visible: root.showGauges && root.showAgy
+        width: visible ? graph.gaugeWidth : 0
+        height: parent.height
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        percent: root.svc ? Math.min(1, root.svc.agyQuota) : -1
+        ratio: root.svc && root.svc.agyQuotaPace ? Number(root.svc.agyQuotaPace.ratio) : -1
+        elapsed: root.svc && root.svc.agyQuotaPace ? Number(root.svc.agyQuotaPace.elapsed) : -1
+        accent: root.agyHot
+      }
+
+      ThermalLane {
+        id: agyLane
+        visible: root.showAgy
+        width: graph.agyLaneWidth
+        height: parent.height
+        anchors.left: agyGauge.right
+        anchors.leftMargin: agyGauge.visible ? graph.gaugeGap : 0
+        anchors.verticalCenter: parent.verticalCenter
+        count: root.cellCount
+        cold: root.agyCold; warm: root.agyWarm; hot: root.agyHot
+        newestLast: true
+        flash: root.agyFlash
+        phaseSign: 1
+        levelAt: function(i) { return root.agyLevel(i) }
+      }
+
+      Item {
+        id: agySeparator
+        visible: root.agyExtra
+        width: root.agyExtra ? graph.grokSep : 0
+        height: parent.height
+        anchors.left: agyLane.right
+        anchors.verticalCenter: parent.verticalCenter
+      }
+
+      // Claude weekly fuel gauge.
       QuotaGauge {
         id: claudeGauge
         visible: root.showGauges && root.showClaude
         width: visible ? graph.gaugeWidth : 0
         height: parent.height
-        anchors.left: parent.left
+        anchors.left: agySeparator.right
         anchors.verticalCenter: parent.verticalCenter
         percent: root.svc ? Math.min(1, root.svc.claudeWeekly) : -1
         ratio: root.svc && root.svc.claudeWeeklyPace ? Number(root.svc.claudeWeeklyPace.ratio) : -1
@@ -2644,46 +2687,6 @@ BarWidget {
         levelAt: function(i) { return root.zcodeLevel(i) }
       }
 
-      Item {
-        id: agySeparator
-        visible: root.agyExtra
-        width: root.agyExtra ? graph.grokSep : 0
-        height: parent.height
-        anchors.left: root.showZcode ? zcodeLane.right
-          : root.showKimi ? (root.showGauges ? kimiGauge.right : kimiLane.right)
-          : (root.showGauges ? grokGauge.right : grokLane.right)
-        anchors.verticalCenter: parent.verticalCenter
-      }
-
-      ThermalLane {
-        id: agyLane
-        visible: root.showAgy
-        width: graph.agyLaneWidth
-        height: parent.height
-        anchors.left: agySeparator.right
-        anchors.verticalCenter: parent.verticalCenter
-        count: root.cellCount
-        cold: root.agyCold; warm: root.agyWarm; hot: root.agyHot
-        newestLast: true
-        flash: root.agyFlash
-        phaseSign: 1
-        levelAt: function(i) { return root.agyLevel(i) }
-      }
-
-      QuotaGauge {
-        id: agyGauge
-        visible: root.showGauges && root.showAgy
-        width: visible ? graph.gaugeWidth : 0
-        height: parent.height
-        anchors.left: agyLane.right
-        anchors.leftMargin: visible ? graph.gaugeGap : 0
-        anchors.verticalCenter: parent.verticalCenter
-        percent: root.svc ? Math.min(1, root.svc.agyQuota) : -1
-        ratio: root.svc && root.svc.agyQuotaPace ? Number(root.svc.agyQuotaPace.ratio) : -1
-        elapsed: root.svc && root.svc.agyQuotaPace ? Number(root.svc.agyQuotaPace.elapsed) : -1
-        accent: root.agyHot
-      }
-
       Rectangle {
         id: grokWave
         visible: root.grokFlash > 0.01
@@ -2725,8 +2728,7 @@ BarWidget {
         // after Kimi, so anchoring here to Grok alone painted the local lane
         // over Kimi's cells whenever both were on, while the tooltip still
         // named Kimi.
-        anchors.left: root.showAgy ? (root.showGauges ? agyGauge.right : agyLane.right)
-          : root.showZcode ? zcodeLane.right
+        anchors.left: root.showZcode ? zcodeLane.right
           : root.showKimi ? (root.showGauges ? kimiGauge.right : kimiLane.right)
           : (root.showGauges ? grokGauge.right : grokLane.right)
         anchors.verticalCenter: parent.verticalCenter

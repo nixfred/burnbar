@@ -40,12 +40,12 @@ Panel {
     void panel.tick
     var w = panel.widget, s = panel.svc
     var out = [{ id: "", label: "All lanes", accent: panel.foreground, note: "" }]
+    if (s && s.agyPresent) out.push({ id: "agy", label: "Antigravity", accent: w.agyHot, note: paceNote("agy") })
     if (s && s.claudePresent) out.push({ id: "claude", label: "Claude", accent: w.claudeHot, note: paceNote("claude") })
     if (s && s.codexPresent) out.push({ id: "codex", label: "Codex", accent: w.codexHot, note: paceNote("codex") })
     if (s && s.grokPresent) out.push({ id: "grok", label: "Grok", accent: w.grokHot, note: paceNote("grok") })
     if (s && s.kimiPresent) out.push({ id: "kimi", label: "Kimi", accent: w.kimiHot, note: paceNote("kimi") })
     if (s && s.zcodePresent) out.push({ id: "zcode", label: "Zcode", accent: w.zcodeHot, note: paceNote("zcode") })
-    if (s && s.agyPresent) out.push({ id: "agy", label: "Antigravity", accent: w.agyHot, note: paceNote("agy") })
     if (s && s.localEnabled && s.hasComputeGpu) out.push({ id: "local", label: "Local GPU", accent: w.localHot, note: "" })
     var lanes = w.focusLanes || []
     // With nothing singled out every subscription IS showing, so every box is
@@ -2478,7 +2478,7 @@ Panel {
           spacing: Style.space(14)
 
           Repeater {
-            model: ["claude", "codex", "grok", "kimi", "zcode", "agy", "hex"]
+            model: ["agy", "claude", "codex", "grok", "kimi", "zcode", "hex"]
             delegate: SubCard {
               required property string modelData
               agent: modelData

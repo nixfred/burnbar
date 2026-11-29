@@ -2140,6 +2140,23 @@ def with_agy_limits(agent_payload):
     with_limits(agent_payload, "agy")
     raw = read_json_object(USAGE_DIR / "agy.json")
     agent_payload["planTier"] = str(raw.get("tierLabel") or "")[:40]
+    # agy's Google OAuth access token lasts ~1 hour, and omarchy-agent-usage-agy
+    # is read-only so once agy stops running it pauses probing ("Limits paused",
+    # limitsStale: true) while keeping the last known quota window. Treating a
+    # paused record whose reset is still in the future as a snapshot (like Grok)
+    # keeps % banked, burndown, and guidance alive until the window rolls over,
+    # while still reporting when it was measured and guarding against outrun.
+    # Once the window resets (or if credentials were refused), limitsLive stays
+    # True so the stale/expired figure is withheld with the full remedy.
+    paused = (raw.get("limitsStale") is True
+              and agent_payload.get("limitsStatus") == "Limits paused")
+    dated_open = any(parse_iso_ms(l.get("resetsAt")) > now_ms
+                     for l in agent_payload.get("limits") or [])
+    if paused and dated_open:
+        agent_payload["limitsLive"] = False
+        agent_payload["limitsInfo"] = True
+    else:
+        agent_payload["limitsInfo"] = False
     return agent_payload
 
 

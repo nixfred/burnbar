@@ -135,9 +135,76 @@ class AgyTests(unittest.TestCase):
         self.assertEqual(ag["accountLabel"], "user@example.com")
         self.assertEqual(ag["limitsMeasuredAt"], NOW_MS - 5000)
         self.assertTrue(ag["limitsLive"])
+        self.assertFalse(ag["limitsInfo"])
         self.assertEqual(len(ag["limits"]), 1)
         self.assertAlmostEqual(ag["limits"][0]["percent"], 0.12)
         self.assertGreater(ag["limits"][0]["pace"]["windowMs"], 0)
+
+    def test_paused_open_window_becomes_snapshot_until_reset(self):
+        reset_iso = datetime.datetime.fromtimestamp(
+            (NOW_MS + 2 * 3600_000) / 1000, datetime.timezone.utc
+        ).isoformat()
+        help_msg = "The Antigravity access token `agy` keeps has lapsed — showing the last known limits."
+        (self.usage_dir / "agy.json").write_text(json.dumps({
+            "schemaVersion": 1,
+            "id": "agy",
+            "ready": True,
+            "tierLabel": "Ultra",
+            "accountName": "user@example.com",
+            "updatedAt": self.now_iso,
+            "limitsStale": True,
+            "limitsFetchedAt": NOW_MS - 3 * 3600_000,
+            "limits": [
+                {"label": "Session (5-hour)", "title": "Session",
+                 "percent": 0.03, "resetsAt": reset_iso}
+            ],
+            "usageStatusText": "Limits paused",
+            "authHelpText": help_msg,
+        }))
+        ag = self.collect()["agy"]
+        self.assertFalse(ag["limitsLive"])
+        self.assertTrue(ag["limitsInfo"])
+        self.assertEqual(ag["limitsStatus"], "Limits paused")
+        self.assertEqual(ag["limitsHelp"], help_msg)
+        self.assertGreater(ag["limits"][0]["pace"]["windowMs"], 0)
+        self.assertEqual(ag["limits"][0]["pace"]["ratePerHour"], -1)
+
+    def test_paused_expired_or_undated_or_refused_stays_live_and_withheld(self):
+        help_msg = "Start `agy` to refresh it."
+        past_iso = datetime.datetime.fromtimestamp(
+            (NOW_MS - 60_000) / 1000, datetime.timezone.utc
+        ).isoformat()
+        future_iso = datetime.datetime.fromtimestamp(
+            (NOW_MS + 2 * 3600_000) / 1000, datetime.timezone.utc
+        ).isoformat()
+        cases = [
+            # Window already reset
+            ("Limits paused", past_iso),
+            # Untouched/undated window from an earlier paused cache
+            ("Limits paused", ""),
+            # Credentials actively refused (even with a future reset cached)
+            ("Sign-in expired", future_iso),
+        ]
+        for status, resets in cases:
+            (self.usage_dir / "agy.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "id": "agy",
+                "ready": True,
+                "tierLabel": "Ultra",
+                "updatedAt": self.now_iso,
+                "limitsStale": True,
+                "limitsFetchedAt": NOW_MS - 3 * 3600_000,
+                "limits": [
+                    {"label": "Session (5-hour)", "title": "Session",
+                     "percent": 0.03, "resetsAt": resets}
+                ],
+                "usageStatusText": status,
+                "authHelpText": help_msg,
+            }))
+            ag = self.collect()["agy"]
+            self.assertTrue(ag["limitsLive"], f"expected live=True for {status}/{resets}")
+            self.assertFalse(ag["limitsInfo"], f"expected info=False for {status}/{resets}")
+            self.assertEqual(ag["limitsHelp"], help_msg)
 
     def test_absent_when_no_transcripts_and_no_usage_record(self):
         d = self.collect()

@@ -147,6 +147,7 @@ Item {
   property string agyLimitsStatus: ""
   property string agyLimitsHelp: ""
   property string agyPlanTier: ""
+  property bool agyLimitsInfo: false
   property var agyByModel: ({})
   property var agySplit: ({})
   property int agyTurns: 0
@@ -693,6 +694,7 @@ Item {
       root.agyLimitsStatus = String(ag.limitsStatus || "")
       root.agyLimitsHelp = String(ag.limitsHelp || "")
       root.agyPlanTier = String(ag.planTier || "")
+      root.agyLimitsInfo = ag.limitsInfo === true
       root.agyByModel = ag.byModel && typeof ag.byModel === "object" ? ag.byModel : ({})
       root.agySplit = ag.split && typeof ag.split === "object" ? ag.split : ({})
       root.agyTurns = num(ag.turns)

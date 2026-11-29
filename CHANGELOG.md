@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixed
+- **Antigravity (`agy`) `% banked` survives 1-hour OAuth token pauses.**
+  `agy`'s Google OAuth access token expires an hour after `agy` stops running,
+  and `omarchy-agent-usage-agy` is read-only so it pauses probing
+  (`Limits paused`) while keeping the last known quota window. Burn Bar
+  previously treated `agy` as live-only and hid `% banked`, burndown, and
+  guidance 15 minutes after the last probe. Paused `agy` records with a
+  still-open reset time now run in snapshot mode (like Grok) with a calm
+  `snapshot measured` note until the window rolls over, then return to urgent
+  withholding with the refresh remedy once expired or refused. Untouched
+  rolling windows with no reset timestamp now label as `untouched` instead of
+  `resets --`.
+
 ### Added
 - **Google Antigravity (`agy`) lane, card, quota, tier, and account tracking.**
   Reads completed model steps from `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`

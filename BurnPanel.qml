@@ -380,7 +380,7 @@ Panel {
     var parts = []
     if (status !== "") parts.push(status)
     // Only when a figure is actually withheld: the remedy is noise otherwise.
-    if (status !== "" && String(help || "") !== "") parts.push(help)
+    if (status !== "" && info !== true && String(help || "") !== "") parts.push(help)
     var t = Number(updatedAt) || 0
     if (t > 0) parts.push((aged ? "snapshot measured " : "measured ")
       + Qt.formatDateTime(new Date(t), "ddd h:mm AP") + (stale ? "  ·  stale" : ""))
@@ -1439,7 +1439,8 @@ Panel {
       void panel.tick
       return panel.limitNote(panel.sv(agent, "LimitsMeasuredAt", 0), String(panel.sv(agent, "LimitsStatus", "")),
         String(panel.sv(agent, "LimitsHelp", "")), panel.sv(agent, "LimitsLive", true),
-        agent === "kimi" ? panel.sv("kimi", "LimitsInfo", false) : false)
+        agent === "kimi" ? panel.sv("kimi", "LimitsInfo", false)
+          : agent === "agy" ? panel.sv("agy", "LimitsInfo", false) : false)
     }
 
     visible: panel.agentShown(agent)
@@ -1687,11 +1688,11 @@ Panel {
                   return panel.widget.compact(card.total) + " tokens  ·  "
                     + (gift > 0 ? "bonus reset " + Qt.formatDateTime(new Date(gift), "ddd h:mm AP") + "  ·  " : "")
                     + change
-                    + "resets in " + panel.untilText(primary.resetsAt)
+                    + (String(primary.resetsAt || "") !== "" ? "resets in " + panel.untilText(primary.resetsAt) : "window untouched")
                 }
                 if (card.primary && !card.primaryUnknown)
                   return Math.round(Number(card.primary.percent) * 100) + "% of " + panel.windowShort(card.primary.label)
-                    + "  ·  resets in " + panel.untilText(card.primary.resetsAt)
+                    + (String(card.primary.resetsAt || "") !== "" ? "  ·  resets in " + panel.untilText(card.primary.resetsAt) : "  ·  window untouched")
                 if (card.agent === "hex")
                   return panel.hexState() !== "" ? panel.hexState()
                     : panel.sv("hex", "DiskGb", 0) + " GB installed  ·  ollama " + panel.sv("hex", "Version", "") + "  ·  all clients"
@@ -1763,7 +1764,7 @@ Panel {
             spacing: Style.space(6)
             Body { text: modelData.label; Layout.fillWidth: true }
             Caption {
-              text: { void panel.tick; return win.unknown ? "awaiting refresh" : "resets " + panel.untilText(modelData.resetsAt) }
+              text: { void panel.tick; return win.unknown ? "awaiting refresh" : String(modelData.resetsAt || "") === "" ? "untouched" : "resets " + panel.untilText(modelData.resetsAt) }
             }
             Body {
               text: win.unknown ? "--" : Math.round(Number(modelData.percent) * 100) + "%"

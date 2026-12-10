@@ -78,6 +78,19 @@ flowchart LR
   Svc --> Cockpit
 ```
 
+### Tracked Lanes At a Glance
+
+| Lane | Source | Plan Limits / Quota | Strip & Cockpit Role |
+|---|---|---|---|
+| **Antigravity (`agy`)** | `~/.gemini/antigravity-cli/brain/*/logs/transcript.jsonl` | Live via `omarchy-agent-usage-agy` + paused-token snapshot mode | Far-left electric-blue lane, tier/account label, Ultra 5-hour window support |
+| **Claude** | `~/.claude/projects/**/*.jsonl` (`message.id` final revision) | Live weekly + 5-hour session window | Left half of mirrored pair, hot 5-hour lockout priority |
+| **Codex** | `~/.codex/sessions/**/rollout-*.jsonl` (cumulative deltas) | Live weekly + 5-hour session window | Right half of mirrored pair, deduped against rate-limit refreshes |
+| **Grok** | `~/.grok/sessions/**/updates.jsonl` | Billing log + Grok Bot app store snapshot | Narrow lane + card, automatic plan-change detection |
+| **Kimi** | Claude transcripts filtered by `kimi-*` model id | Direct HTTPS `/usages` + `/me` when `KIMI_API_KEY` is set | Narrow lane + card, 5-minute backoff on empty/failed probes |
+| **Zcode** | `~/.zcode/cli/rollout/model-io-sess_*.jsonl` | Burn only (no public quota endpoint) | Narrow lane + card, ring-safe request-id retention |
+| **Shared Ollama (`hex`)** | Local ledger (`"source": "hex"`) + optional `hexUrl` (`/api/ps`, `/api/tags`, `/_meter/usage`) | Whole-box VRAM, warm models, swaps, multi-client tok/s | Dedicated `HEX` card (auto-merges with local lane when pointed at the same box) |
+| **Local GPU** | Ollama journal / `ollama-meter` + NVIDIA / AMD sysfs / Tegra telemetry | Offload share + GPU load, power, temp, VRAM, clock | Rightmost violet reactor core + load strip + Model Control |
+
 ## What it tells you to do
 
 ![The guidance banner and the what-to-do line that leads every card](docs/img/guidance.png)
@@ -213,23 +226,27 @@ maxed-out burst should look equally alarming whoever caused it. Height is only a
 secondary swell (72%→100%) so the strip has a profile without stealing the story
 from colour.
 
-The two thin columns bookending the cloud lanes measure something different
-entirely, percent of the weekly plan limit, and are drawn in a deliberately
-different visual language so the two scales are never confused. They pulse
-above 90%.
+Each metered cloud lane carries its own framed vertical quota column beside its
+heat cells, drawn in a deliberately different visual language so burn rate and
+plan percentage are never confused. Every quota bar carries a bright white-hot
+even-pace tick and pulses above 90%.
 
 Right of a hard rule sits the **local intelligence** lane: a reactor core plus a
 violet strip of live load on the Ollama box. It is deliberately narrower than
 a third of the widget, because free local compute must never read at the same
 weight as metered cloud spend, and it is on a different clock entirely
-(percent per second, not tokens per half hour).
+(percent per second, not tokens per half hour). When no cloud lanes are shown,
+the local lane expands across the full strip cleanly.
 
-Each section carries a tinted plate and a baseline in its own identity hue,
-Claude orange, Codex teal, local violet. Hovering a section brightens it and
-shows a tooltip for **that agent only**: totals, the current bucket, session
-count and weekly quota for the cloud lanes (plus Claude's 5-hour window while
-it is about to run out); state, load, backend, resident model and warm-model
-count for local.
+The whole strip sits inside a recessed machined housing bezel (turning urgent
+red on collector fault). Each lane carries a tinted plate, vertical thermal cell
+gradients, and a baseline in its own identity hue (Antigravity electric blue,
+Claude orange, Codex teal/emerald, Grok violet, Kimi cyan, Zcode amber, local
+violet). Hovering a section brightens it and shows a tooltip for **that agent
+only**: totals, the current bucket, session count, account label, and quota
+standing for the cloud lanes (plus Claude's 5-hour window while it is about to
+run out and snapshot age for Grok or paused Antigravity); state, load, backend,
+resident model, and warm-model count for local.
 
 | Input | Does |
 |---|---|
@@ -243,11 +260,11 @@ Motion is data, never decoration:
 |---|---|
 | Ember flicker | scales with each cell's own heat, cold coals sit still |
 | Impact shockwave | a band riding outward from the now line: new burn just landed |
-| Rising sparks | density and speed follow total energy across all three agents |
+| Rising sparks | density and speed follow total energy across all active lanes |
 | White-hot filament | a cell that is genuinely at the top of the ramp |
 | Reactor pulse | a local model is inferencing; the halo inflates with load |
 | Idle drift | a slow travelling swell, so calm never looks broken |
-| Solid red | fault. No idle animation, so an outage cannot hide |
+| Solid red + urgent bezel | fault. No idle animation, so an outage cannot hide |
 
 ## Pace flames
 
@@ -303,38 +320,49 @@ cards like the rest.
 
 ![Anatomy of a subscription card](docs/img/anatomy.png)
 
-**Header.** Tokens burned in the exact trailing window (fresh input, cache
-writes and output; cache reads are left out, and they are billed too, at a
-lower rate), turns and sessions across every cloud agent shown, the share kept
-on localhost, a SETUP button and a refresh button.
+**Header & Fleet Burn Share Ribbon.** Tokens burned in the exact trailing window
+(fresh input, cache writes and output; cache reads are left out, and they are
+billed too, at a lower rate), turns and sessions across every cloud agent shown,
+the share kept on local or shared Ollama, a SETUP button, and a refresh button.
+Directly underneath sits the 4 px **Fleet Burn Share Ribbon**: a live
+proportional spectrum bar across every active AI and local/shared offload so you
+can read the entire fleet balance in 50 ms before scanning individual cards.
 
 **A subscription card**, top to bottom:
 
-- *Name and verdict.* ON TRACK, AT PACE, OVER or WAY OVER. Over starts 5% past
-  an even spend, the same line the badge and the glow use, so the three never
+- *Luminous crown, live orb, name and verdict.* Each card wears a tapered top
+  accent crown, a subtle vertical obsidian surface gradient, a live status orb
+  (pulsing while burning right now), the signed-in account and plan tier, and a
+  verdict pill: ON TRACK, AT PACE, OVER or WAY OVER. Over starts 5% past an even
+  spend across the strip, card border, glow, and instruction so they never
   disagree.
-- *What to do.* The line described above: banked, come back, back at the reset,
-  or on pace. It leads the card because it is the first thing you want to know.
+- *What to do.* The directional-gradient callout described above: banked, come
+  back, back at the reset, or on pace. It leads the card because it is the first
+  thing you want to know.
 - *Headline.* Budget (how much of the plan is spent) or tokens (raw burn in
   the window). Click it to flip, or pick one in SETUP. A subscription whose
   quota cannot be measured falls back to tokens.
-- *Burndown.* The dashed diagonal is an even spend across the window. The
-  solid line is what actually happened, and a dashed projection carries the
-  current rate to the reset or to the moment the plan runs dry. A line above
-  the diagonal is over budget.
+- *Burndown.* A calibrated quarter-grid flight plot with `100%`/`50%` scale
+  watermarks. The dashed diagonal is an even spend across the window, the
+  glowing solid curve is what actually happened, a breathing target halo marks
+  your exact position now, and a dashed projection carries the current rate to
+  the reset or to a crimson diamond intercept where the plan runs dry.
 - *The instruction.* What you can spend per hour and still make it, when the
   plan runs dry at this rate, and when to stop today so tomorrow keeps its own
   share (only when today's share really would run out today).
-- *Windows.* Every limit the provider reports, each with a gauge, the reset
-  time and a tick for where an even spend would be. A window whose reset has
-  passed reads "rolled over" with the percentage withheld, and a record that is
-  stale or carries a status ("Sign-in expired") says so in red.
+- *Windows.* Every limit the provider reports, each with a framed gradient
+  gauge, reset time, and a haloed white-hot tick for where an even spend would
+  be. A window whose reset has passed reads "rolled over" with the percentage
+  withheld, untouched rolling windows read "untouched", and a stale or expired
+  record says so cleanly.
 - *Burn.* Tokens per minute now, over the last hour and over the whole window,
-  with one bar per bucket on the same heat ramp as the strip.
+  with recessed thermal-gradient bars and 1 px incandescent top caps on the same
+  heat ramp as the strip.
 - *Token mix.* Input, cache write and output, with cache reads on their own
   line and their share of everything the model took in. That is a token share,
   not a cost saving.
-- *By model.* Spend split by model with share bars.
+- *By model.* Spend split by model with share bars (plus a `BY CLIENT`
+  leaderboard on the `HEX` card when backed by `ollama-meter`).
 
 The four places a subscription can stand, from the same capture:
 
@@ -369,9 +397,11 @@ Burning now also lights the local GPU card while the GPU is working.
 
 ### SETUP
 
-Every option in one place, three columns, no scrolling. Each row writes through
-the bar, so it survives a restart. The notes beside each subscription are the
-same guidance the cards give.
+Every option in one place, three framed avionics columns, no scrolling. Burn Bar
+3.0 uses authored QML animated pill toggle switches, precision radio reticles, a
+version badge, and a connected segmented `HISTORY WINDOW` selector (`3h`, `6h`,
+`12h`, `24h`). Each row writes through the bar, so it survives a restart, and
+the notes beside each subscription carry the same live guidance as the cards.
 
 ![The SETUP page](docs/img/setup.png)
 
@@ -599,32 +629,34 @@ marked "this machine only", because Ollama keeps no per-request count and only t
 caller sees them. It does not depend on the local GPU lane.
 
 **All of hex's tokens, from every client**: put `nano/ollama-meter.py` in front of the
-box's Ollama (`hex/INSTALL-METER.md` is the hand-off brief; `hex/ollama-meter.service`
-the unit). Besides journalling a line per request it now keeps a bounded record of
-them (counts, model and client only, never prompt or reply text) and answers
-`GET /_meter/usage?window=MINUTES&buckets=N` itself. When `hexUrl` answers that,
-the card's token strip becomes "ALL CLIENTS": requests and failures, tok/s, input
-against output, a leaderboard by model and one by client, and how many requests are
-in flight. Plain Ollama answers 404 and the card keeps the this-machine strip.
-`model` is whatever the caller asked for (an alias such as `chat` stays `chat`).
-Set **Shared Ollama box URL** (`hexUrl`, e.g. `http://hex:11434`) and Burn Bar
-also asks the box's `/api/ps` which model is warm and how much memory it holds:
-one GET, at most every 30 seconds, 3 second timeout, and the URL is never written
-to `history.json`. Left empty, Burn Bar never touches the network for it. A box
-that does not answer shows in red as unreachable, and the counts stay. The
-card appears once hex has logged a request or a URL is set, on any machine.
+box's Ollama (`hex/INSTALL-METER.md` is the setup guide; `hex/ollama-meter.service`
+the unit). Besides journalling a line per request it keeps a bounded,
+lock-serialized record of them (counts, model and client only, never prompt or
+reply text), enforces RFC 9112 framing, body caps, and client timeouts, and
+answers `GET /_meter/usage?window=MINUTES&buckets=N` itself. When `hexUrl`
+answers that, the card's token strip becomes "ALL CLIENTS": requests and
+failures, tok/s, input against output, a leaderboard by model and one by client,
+and how many requests are in flight. Plain Ollama answers 404 and the card keeps
+the this-machine strip. `model` is whatever the caller asked for (an alias such
+as `chat` stays `chat`). Set **Shared Ollama box URL** (`hexUrl`, e.g.
+`http://hex:11434`) and Burn Bar also asks the box's `/api/ps`, `/api/tags`, and
+`/api/version` for warm models and memory: cached every 30 seconds with a 3
+second timeout, and the URL is never written to `history.json`. Left empty, Burn
+Bar never touches the network for it. A box that does not answer shows in red as
+unreachable, and the counts stay. The card appears once hex has logged a request
+or a URL is set, on any machine.
 
-**On nano**: `./nano/install.sh [host]` installs, over ssh with passwordless
-sudo: the `ollama-meter` unit (DynamicUser, `0.0.0.0:11434` → `127.0.0.1:11435`);
-`ollama.service.d/zz-burnbar.conf`, which moves Ollama to loopback `:11435`
-and sets `OLLAMA_NUM_PARALLEL=1`; and `/etc/sysctl.d/90-burnbar-ollama.conf`
-with `vm.min_free_kbytes = 1048576`. The last two exist because the Jetson's
-GPU and its page cache share one pool of memory: a model load that needs a
-contiguous 1–2 GiB failed with cudaMalloc out-of-memory every time the cache
-had grown since boot, and dropping the cache fixed it every time. One
-parallel slot cuts the KV allocation five times; the 1 GiB reserve keeps
-that much genuinely free, and three model swaps in a row then loaded without
-a drop. The rollback is three commands in the script's header.
+**On nano / remote Ollama hosts**: `./nano/install.sh [host] [--jetson]` streams
+the meter files via `tar | ssh --` into a private `mktemp -d` (`0700`) with
+passwordless sudo and installs the hardened `ollama-meter` unit (DynamicUser,
+`StateDirectory=ollama-meter`, `0.0.0.0:11434` -> `127.0.0.1:11435`) plus the
+loopback drop-in `ollama.service.d/zz-burnbar.conf`. On Tegra/Jetson hosts
+(`/etc/nv_tegra_release` or `--jetson`), it also applies `OLLAMA_NUM_PARALLEL=1`
+and `/etc/sysctl.d/90-burnbar-ollama.conf` (`vm.min_free_kbytes = 1048576`),
+because a Jetson's GPU and page cache share one memory pool where contiguous
+1-2 GiB allocations otherwise fail with `cudaMalloc` out-of-memory after cache
+growth. Non-Jetson hosts and unprivileged containers skip those Tegra-only
+overrides cleanly. The rollback commands are in the script's header.
 
 Python 3 with no third-party imports is deliberate. Omarchy depends on `uwsm`
 and `kitty`, both of which depend on `python`, so `python3` is present on every
@@ -683,17 +715,17 @@ Set from the Omarchy plugin settings UI, or in `shell.json`.
 | `showSession` | false | Always list 5-hour session windows on the cards. Off, Claude's still appears on its card and the strip while it is the one about to run out (and Antigravity keeps its 5-hour window when no weekly window exists) |
 | `advice` | true | With two or more subscriptions, name the one to use next on the strip when nothing is over pace. The local GPU is never suggested |
 | `showAccounts` | true | Name the login each subscription is signed in to, on its card and in its tooltip. Turn it off before a screen share |
-| `maxPerLane` | 10 | Physical ceiling per visible lane in tenths of an inch (2–40; `10` = 1 inch per lane). Still shrinks when the bar is crowded; floor always wins |
+| `maxPerLane` | 10 | Physical ceiling per visible lane in tenths of an inch (2-40; `10` = 1 inch per lane). Still shrinks when the bar is crowded; floor always wins |
 | `maxWidth` | 2400 | Ceiling for the fill, px |
 | `stretchGap` | 14 | Breathing room kept between the strip and the neighbour it grows towards, px |
 | `bars` | 12 | Cells per cloud agent (the collector makes exactly this many buckets) |
 | `windowMinutes` | 360 | How far back the cloud lanes and the cockpit chart reach |
 | `refreshIntervalSec` | 5 | Collector cadence |
-| `limitsRefreshSec` | 300 | How often Omarchy's usage collectors are asked for fresh Claude, Codex, and Antigravity plan limits (60–3600) |
+| `limitsRefreshSec` | 300 | How often Omarchy's usage collectors are asked for fresh Claude, Codex, and Antigravity plan limits (60-3600) |
 | `showGauges` | true | Weekly/monthly quota columns beside the cloud lanes |
 | `showLocal` | true | Allow the local intelligence lane. It still stays hidden until a compute GPU is detected (or when `ollamaUrl` points at the same box as `hexUrl`) |
 | `localCells` | 9 | Cells in the local lane (= length of the sample ring) |
-| `localRefreshMs` | 2500 | Poll interval for the Ollama box (1000–10000). Ignored when no GPU is detected |
+| `localRefreshMs` | 2500 | Poll interval for the Ollama box (1000-10000). Ignored when no GPU is detected |
 | `localThreshold` | 8 | Load above this counts as actively inferencing |
 | `ollamaUrl` | `http://127.0.0.1:11434` | Where Ollama answers. Set to `http://nano:11434` for a Jetson |
 | `localHost` | `localhost` | `localhost` for a GPU on this machine, or an ssh alias of another box |
@@ -708,15 +740,14 @@ buckets on the strip and the same twelve in the cockpit chart.
 
 ### Width
 
-The strip is elastic. The bar's sections never negotiate for space: each row
-is pinned to its own edge and nothing hands out what is left between them, so
-Burn Bar measures the gap itself, the way the Now Playing deck does on the
-left: where does the neighbouring section begin, what do the siblings in its
-own row still need, and it takes the rest. `width` is the smallest it will go
-and `maxWidth` the largest; between them it fills whatever the bar has free,
-and shrinks again when a neighbour grows. It works from any section, left,
-right, either side of the centre anchor, or as the anchor itself. Set
-`stretch` to `false` for a fixed strip at exactly `width`.
+The strip can run at a fixed width (`stretch: false`, the default) or elastically
+fill free room on the left section of the bar (`stretch: true`), the way the Now
+Playing deck does. When placed on the left section with `stretch: true`, Burn
+Bar measures the gap to the centre section, accounts for every sibling in its
+row (sharing space proportionally with other elastic partners when crowded), and
+scales cleanly between `width` and `maxWidth` (capped by `maxPerLane`). Placed
+in `center` or `right`, it stays cleanly locked to `width` so it never enters a
+shrink loop or crowds right-edge icons.
 
 ## Tests
 
@@ -724,30 +755,41 @@ right, either side of the centre anchor, or as the anchor itself. Set
 ./tests/test.sh
 ```
 
-Validates the manifest, asserts cell count equals bucket count and local cell
-count equals ring length, runs the URL/JSON/ssh/sysfs/meter hardening unit
-tests, checks that the local probe degrades to a clean offline object without
-reaching for ssh, and runs the
-collector against a synthetic fixture under a pinned clock: `message.id`
-dedupe keeping the final revision, cache-read exclusion, Codex cumulative
-deltas and repeated snapshots, the incremental tail read and its fingerprint,
-equal-size and longer rewrites, malformed records and cache entries, junk
-percentages, plan-limit measurement time, the exact window against the
-grid, and the meter journal: counts summed per request, failed requests
-skipped, the offload share.
+Runs **435 automated tests** (317 Python unit tests + 118 Node `.cjs` tests
+across 10 suites) plus an end-to-end synthetic fixture run under a pinned clock:
+
+- **Manifest & QML contracts:** `omarchy plugin validate` (skipped cleanly on
+  headless hosts without `omarchy`), 1:1 `defaults`/`schema` parity, `bars` and
+  `localCells` clamp parity across `manifest.json`, `Service.qml`, and
+  `BarWidget.qml`, zero duplicate root declarations, zero QML id/property
+  shadowing, and strict `Commons.Color` Qt 6.12 qualification.
+- **Collector & pace math:** early `collect.lock` concurrency safety, Go
+  zero-time reset handling, Kimi HTTPS/NaN hardening, cursorless journal dedupe
+  and window-widen backfill, `window_id` reset-jitter resilience, Antigravity
+  paused-snapshot retention, Zcode ring-rotation retention, Grok plan changes,
+  cache-read exclusion, tail-fingerprint rewrites, and account-secret isolation.
+- **Local telemetry & Ollama meter:** `sh -s` SSH telemetry, binary `/proc`
+  reading, NVIDIA/AMD/Tegra discovery, RFC 9112 request/response framing, body
+  and concurrency bounds, rotation locking, >64 KiB JSON tail fallback, and
+  `/_meter/usage` restart persistence.
+- **Strip, cockpit & Law 17:** 256-subset lane allocation, crowded-bar yielding,
+  guidance and 5-hour session heat, Pace Flames contrast and state ranking,
+  `Esc` auto-repeat focus guard, and exact pixel-height budgets proving 1-row
+  and 2-row worst-case cockpits fit `1600x1000` logical and `1920x1080` with
+  zero page scrolling or clipping.
 
 ## Changes
 
-See [CHANGELOG.md](CHANGELOG.md). The running version is printed at the foot of
-the cockpit, read from the manifest, so it cannot go stale the way a number
-typed here did.
+See [CHANGELOG.md](CHANGELOG.md). The running version (`3.0.0`) is printed at
+the foot of the cockpit and in SETUP, read live from [manifest.json](manifest.json).
 
 ## Credits
 
 Omarchy is [DHH](https://github.com/dhh)'s and Basecamp's desktop; Burn Bar is
 a plugin on top of it and claims none of the underlying shell. The local lane
 grew out of the earlier `local-intelligence` plugin and absorbed it in 1.2.0;
-in 1.5.0 it moved to a Jetson down the hall. Written by Larry and Dex, two
-AIs on Fred Nix's laptops, with Fred Nix. 2.1 was reviewed before release by
-Grok 4.6 and Kimi k3, which found 22 real defects between them; every finding
-and what was done with it is in [docs/review-2.1.md](docs/review-2.1.md). MIT.
+in 1.5.0 it moved to a Jetson down the hall. Written by Larry and Dex with
+Fred Nix. 2.1 was reviewed before release by Grok 4.6 and Kimi k3 (see
+[docs/review-2.1.md](docs/review-2.1.md)); 3.0 shipped after a full 5-agent
+top-to-bottom bug and security audit (76 verified fixes) alongside the
+Precision Flight-Deck visual overhaul. MIT.

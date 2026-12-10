@@ -26,3 +26,20 @@ test("Esc closes on the release, with a bounded wait", () => {
   assert.match(src, /Timer \{ id: escRelease; interval: 400; onTriggered: keyCatcher\.releaseEsc\(\) \}/);
   assert.match(src, /function releaseEsc\(\)[\s\S]*panel\.widget\.close\(\)/);
 });
+
+test("Esc auto-repeat restarts the release wait instead of closing early", () => {
+  assert.match(
+    src,
+    /Keys\.onReleased:\s*function\(event\)\s*\{[\s\S]*if\s*\(event\.isAutoRepeat\)\s*\{\s*escRelease\.restart\(\);\s*return\s*\}[\s\S]*keyCatcher\.releaseEsc\(\)/
+  );
+});
+
+test("closing the panel via any path clears escHeld and stops escRelease", () => {
+  const m = src.match(/onOpenedChanged:\s*\{[\s\S]*?\n  \}/);
+  assert.ok(m, "onOpenedChanged block found");
+  const elseIdx = m[0].indexOf("} else {");
+  assert.ok(elseIdx >= 0, "onOpenedChanged has else branch for closing");
+  const closeBranch = m[0].slice(elseIdx);
+  assert.match(closeBranch, /keyCatcher\.escHeld\s*=\s*false/);
+  assert.match(closeBranch, /escRelease\.stop\(\)/);
+});

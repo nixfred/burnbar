@@ -1,49 +1,91 @@
-# Brief for the Proxmox Expert bot: put a usage meter in front of hex's Ollama
+# Installing ollama-meter on a shared Ollama host
 
-**Why.** Ollama keeps no per-request token counts, so nothing on hex can say how much of
-the box every client uses. Burn Bar's HEX card can show it (tokens, requests, speed, who and
-which model, in-flight now) if a transparent counting proxy sits in front of Ollama. The proxy
-(`nano/ollama-meter.py` in github.com/nixfred/burnbar) forwards every byte unchanged, reads only the
-token counts from each reply, and never stores prompt or reply text. It adds
-`GET /_meter/usage`, answered by the proxy itself.
+**Why.** Ollama does not persist per-request token counts, so a shared Ollama
+box cannot report how much capacity each model or client consumes. Burn Bar's
+shared Ollama card can show totals, per-model and per-client breakdowns,
+tokens/sec, and in-flight requests when `ollama-meter` sits in front of Ollama.
 
-**What changes on hex.** Only Ollama's own address, inside the Ollama container (CT 300 in
-the rebuild notes, Ollama at <ollama-lan-address>:11434). Clients and `tailscale serve` keep using
-`<ollama-lan-address>:11434`; nothing else moves.
+`nano/ollama-meter.py` is a single-file, Python 3 standard library reverse
+proxy. It forwards every request and streaming response unchanged, reads only
+the token counts from each reply, never stores prompt or reply text, and serves
+`GET /_meter/usage` directly from memory and its local JSONL log.
 
-I have not seen the container's current `ollama.service.d/override.conf`, so the steps name
-what to change, not exact file contents. You know the real file.
+**How it is served.** The host serves directly on its LAN or tailnet address on
+port `11434`, while Ollama moves to loopback (`127.0.0.1:11435`). Existing
+clients keep connecting directly to `http://<ollama-host>:11434` (or whatever
+TLS listener the host runs in front of it); nothing changes on the client side.
 
-## Steps (inside the Ollama container)
+## Installation steps (on the Ollama host)
 
-1. Copy the meter: `install -D nano/ollama-meter.py /usr/local/lib/burnbar/ollama-meter.py`
-   (single file, Python 3 standard library only).
-2. Install `hex/ollama-meter.service` as `/etc/systemd/system/ollama-meter.service`.
-3. In Ollama's systemd override, change its listen address to `OLLAMA_HOST=127.0.0.1:11435`.
-   Keep every other setting (models path, keep-alive, num_parallel, GPU/Vulkan variables).
-4. `systemctl daemon-reload && systemctl restart ollama && systemctl enable --now ollama-meter`.
+1. Install the proxy script (single file, Python 3 standard library only):
 
-## Check
+   ```bash
+   sudo install -D -m 644 nano/ollama-meter.py /usr/local/lib/burnbar/ollama-meter.py
+   ```
 
+2. Install the systemd unit:
+
+   ```bash
+   sudo install -m 644 hex/ollama-meter.service /etc/systemd/system/ollama-meter.service
+   ```
+
+   By default `ollama-meter.service` binds `0.0.0.0:11434`. To restrict it to a
+   specific LAN or tailnet interface address, add a drop-in with
+   `sudo systemctl edit ollama-meter` and set `Environment=METER_LISTEN=<host-ip>:11434`
+   (IPv6 literals use bracketed form, e.g. `[::1]:11434`).
+
+3. Move Ollama to loopback in its systemd override (`sudo systemctl edit ollama`):
+
+   ```ini
+   [Service]
+   Environment="OLLAMA_HOST=127.0.0.1:11435"
+   ```
+
+   Keep all existing Ollama settings (models path, keep-alive, concurrency, GPU
+   environment variables).
+
+4. Reload systemd, restart Ollama, and start the meter:
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl restart ollama
+   sudo systemctl enable --now ollama-meter
+   ```
+
+## Verification
+
+```bash
+curl -s http://<ollama-host>:11434/api/version
+curl -s 'http://<ollama-host>:11434/_meter/usage?window=60&buckets=6'
 ```
-curl -s http://<ollama-lan-address>:11434/api/version        # still answers (through the meter)
-curl -s 'http://<ollama-lan-address>:11434/_meter/usage?window=60&buckets=6' | head -c 300   # {"v":1,...}
-~/bin/hex chat "say OK"                             # from gus: works as before
+
+`/api/version` should answer as before through the meter, and `/_meter/usage`
+should return a JSON object starting with `{"v": 1, ...}`. Point Burn Bar's
+shared Ollama URL setting at `http://<ollama-host>:11434` (or your host's
+direct HTTPS endpoint) and it will pick up `/_meter/usage` automatically.
+
+## Rollback
+
+```bash
+sudo systemctl disable --now ollama-meter
 ```
-Then from any tailnet machine: `curl -s 'https://<hex-tailnet-name>/_meter/usage?window=60'`.
-Burn Bar picks it up on its own within a minute; nothing to configure.
 
-## Rollback (one step each)
+Restore `OLLAMA_HOST` in Ollama's systemd override, then run
+`sudo systemctl daemon-reload && sudo systemctl restart ollama`.
 
-`systemctl disable --now ollama-meter`, restore the override's old `OLLAMA_HOST`, restart ollama.
+## Operational notes
 
-## Known limits
-
-- Requests that arrive through `tailscale serve` carry the proxy host's address, so clients are named by
-  the `Tailscale-User-Login` header when serve adds it (tailnet users), else `X-Forwarded-For`,
-  else the peer address. Headless/tagged nodes may all appear as one address.
-- Streaming and long generations are relayed chunk by chunk; the meter's upstream timeout is 10 minutes
-  of silence, not of total time. Model loads of 40 to 170 s are inside that.
-- The meter is one more process in the request path. If it dies, systemd restarts it within a second;
-  clients see a connection error for that second.
-- Records stay 48 h in memory and in `/var/lib/ollama-meter/usage.jsonl` (rotates at 8 MB).
+- **Client attribution:** Clients are identified by their peer IP address.
+  Forwarding headers (`Tailscale-User-Login`, `X-Forwarded-For`) are honored
+  only when the TCP peer is a trusted proxy (`127.0.0.1` and `::1` by default;
+  add proxy IPs via comma-separated `METER_TRUSTED_PROXIES`).
+- **Streaming and limits:** Responses stream chunk by chunk with a 10-minute
+  upstream idle timeout (`UPSTREAM_TIMEOUT`) to cover slow model loads. Client
+  sockets use a bounded timeout (`METER_CLIENT_TIMEOUT`, default 60 s), request
+  bodies are capped at `METER_MAX_BODY_BYTES` (default 32 MiB), and concurrency
+  is capped at `METER_MAX_CONCURRENT` (default 128).
+- **Persistence:** Usage records are kept for `METER_KEEP_HOURS` (default 48 h)
+  in memory and in `/var/lib/ollama-meter/usage.jsonl` (rotated at 8 MiB to
+  `usage.jsonl.1`).
+- **Availability:** The meter sits in the request path; if it restarts, systemd
+  brings it back within one second.

@@ -77,8 +77,13 @@ class MeterUsageTests(unittest.TestCase):
         self.proc.stdout.readline()          # "listening on ..."
 
     def stop(self):
+        if self.proc is None:
+            return
         self.proc.terminate()
         self.proc.wait(5)
+        if self.proc.stdout is not None:
+            self.proc.stdout.close()
+        self.proc = None
 
     def tearDown(self):
         self.stop()
@@ -93,20 +98,34 @@ class MeterUsageTests(unittest.TestCase):
         req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path),
                                      data=json.dumps(dict(model=model, **extra)).encode(), headers=headers)
         try:
-            urllib.request.urlopen(req, timeout=10).read()
-        except urllib.error.HTTPError:
-            pass
+            with urllib.request.urlopen(req, timeout=10) as r:
+                r.read()
+        except urllib.error.HTTPError as e:
+            e.read()
+            e.close()
 
     def usage(self, query=""):
         with urllib.request.urlopen("http://127.0.0.1:%d/_meter/usage%s" % (self.port, query), timeout=10) as r:
             return json.loads(r.read())
+
+    def wait_usage(self, expected_requests, query="", timeout=5.0):
+        # The meter flushes the HTTP reply before recording usage and dropping
+        # inflight back to zero, so poll briefly until recording finishes.
+        deadline = time.time() + timeout
+        data = self.usage(query)
+        while time.time() < deadline and (
+            data["inflight"] > 0 or data["total"]["requests"] < expected_requests
+        ):
+            time.sleep(0.01)
+            data = self.usage(query)
+        return data
 
     def test_every_client_is_counted_and_named(self):
         self.post("chat", client="100.64.0.1")
         self.post("chat", client="100.64.0.1")
         self.post("code", client="fred@example.com, 10.0.0.9")
         self.post("embed", client="100.64.0.2", path="/api/embed", embed=True)
-        data = self.usage("?window=60&buckets=6")
+        data = self.wait_usage(4, "?window=60&buckets=6")
         self.assertEqual(data["v"], 1)
         self.assertEqual(data["total"]["requests"], 4)
         self.assertEqual(data["total"]["prompt"], 307)
@@ -128,7 +147,7 @@ class MeterUsageTests(unittest.TestCase):
     def test_failures_are_errors_and_add_no_tokens(self):
         FakeOllama.fail = True
         self.post("chat", client="c")
-        data = self.usage()
+        data = self.wait_usage(1)
         self.assertEqual((data["total"]["requests"], data["total"]["errors"], data["total"]["output"]), (1, 1, 0))
         self.assertEqual(data["byModel"], {})
 
@@ -136,7 +155,8 @@ class MeterUsageTests(unittest.TestCase):
         self.post("chat", client="c")
         # The meter finishes the reply and only then appends the record, so a
         # SIGTERM on the reply's heels can beat the write (this test failed in
-        # about 3 of 8 suite runs). Wait for the record to be on disk first.
+        # about 3 of 8 suite runs). Wait for inflight==0 and disk persistence.
+        self.wait_usage(1)
         deadline = time.time() + 5
         while time.time() < deadline and not (os.path.exists(self.file) and os.path.getsize(self.file) > 0):
             time.sleep(0.02)

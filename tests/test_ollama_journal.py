@@ -27,16 +27,16 @@ def load():
     return ns
 
 
-# Real lines, copied from `journalctl -u ollama -o short-unix` on vic.
-PROMPT = ("1789090509.744824 vic ollama[2258101]: slot print_timing: id  0 | "
+# Real lines, copied from `journalctl -u ollama -o short-unix` on host.
+PROMPT = ("1789090509.744824 host ollama[2258101]: slot print_timing: id  0 | "
           "task 8079 | prompt eval time =     218.53 ms /    15 tokens "
           "(   14.57 ms per token,    68.64 tokens per second)")
-EVAL = ("1789090509.744824 vic ollama[2258101]: slot print_timing: id  0 | "
+EVAL = ("1789090509.744824 host ollama[2258101]: slot print_timing: id  0 | "
         "task 8079 |        eval time =   79998.83 ms /  1494 tokens "
         "(   53.58 ms per token,    18.68 tokens per second)")
-TOTAL = ("1789090509.744824 vic ollama[2258101]: slot print_timing: id  0 | "
+TOTAL = ("1789090509.744824 host ollama[2258101]: slot print_timing: id  0 | "
          "task 8079 |       total time =   80217.36 ms /  1509 tokens")
-NOISE = ("1789090509.744824 vic ollama[2258101]: [GIN] 2026/09/10 - 21:35:09 | "
+NOISE = ("1789090509.744824 host ollama[2258101]: [GIN] 2026/09/10 - 21:35:09 | "
          "200 |  1m20s |  127.0.0.1 | POST     \"/api/generate\"")
 
 

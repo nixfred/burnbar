@@ -97,7 +97,7 @@ class LocalHostNoSshTests(unittest.TestCase):
         self.assertEqual(got[-1], "journalctl -u ollama-meter")
 
     def test_a_user_qualified_remote_is_still_remote(self):
-        ns = load("pi@nano")
+        ns = load("user@nano")
         self.assertEqual(ns["ssh_command"](["true"])[0], "ssh")
 
     def test_the_collector_and_the_probe_agree_on_local(self):
@@ -113,7 +113,7 @@ class LocalHostNoSshTests(unittest.TestCase):
         exec(compile(ast.Module(body=pbody, type_ignores=[]), "<p>", "exec"), pns)
         pns["_FQDN"] = socket.gethostname().strip().rstrip(".").lower()
         for host in ("localhost", "127.0.0.1", "::1", socket.gethostname(),
-                     "nano", "pi@nano", "example.com", ""):
+                     "nano", "user@nano", "example.com", ""):
             self.assertEqual(load(host)["is_local_host"](host),
                              pns["is_local_host"](host),
                              "collector and probe disagree about %r" % host)

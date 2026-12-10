@@ -83,9 +83,9 @@ BarWidget {
   readonly property bool showCodex: (svc ? svc.codexPresent : false) && focusOk("codex")
   readonly property bool showGrok: (svc ? svc.grokPresent : false) && focusOk("grok")
   readonly property int cloudAgents: (showClaude ? 1 : 0) + (showCodex ? 1 : 0) + (showGrok ? 1 : 0) + (showKimi ? 1 : 0) + (showZcode ? 1 : 0) + (showAgy ? 1 : 0)
+  readonly property bool codexMirrored: showClaude && showCodex
   readonly property bool grokExtra: showGrok && showClaude && showCodex
   readonly property bool grokAsRight: showGrok && showClaude && !showCodex
-  readonly property bool grokAsLeft: showGrok && !showClaude && showCodex
   // Kimi Code has no transcript store of its own: it rides in Claude's, and the
   // model id is the only thing that separates them. The lane stays hidden until
   // a Kimi-model turn actually appears, so a machine that has never run it sees
@@ -206,7 +206,7 @@ BarWidget {
     : preferredWidth
 
   implicitWidth: vertical ? barSize : stripWidth
-  implicitHeight: vertical ? Style.spaceReal(configuredWidth) : barSize
+  implicitHeight: vertical ? (flames ? flameSlotWidth : Style.spaceReal(configuredWidth)) : barSize
   // Bloom/glow is drawn larger than the slot; clip so it cannot paint
   // through the temperature and clock in the next section.
   clip: true
@@ -240,10 +240,10 @@ BarWidget {
 
   function slotMinWidth(item) {
     var n = Number(item && item.stretchMinWidth)
-    if (isFinite(n) && n > 0) return n
+    if (isFinite(n) && n > 0) return Style.spaceReal(n)
     n = Number(item && item.configuredWidth)
-    if (isFinite(n) && n > 0) return n
-    return 96
+    if (isFinite(n) && n > 0) return Style.spaceReal(n)
+    return Style.spaceReal(96)
   }
 
   // Device pixels per inch for the screen this instance is on. EDID lies: a
@@ -273,13 +273,31 @@ BarWidget {
   function measureStretch() {
     if (!stretch || vertical || !bar || !Array.isArray(bar.moduleSlots)) return
 
+    var myRegion = ""
+    for (var s = 0; s < bar.moduleSlots.length; s++) {
+      var own = bar.moduleSlots[s]
+      if (own && own.activeItem === root) {
+        myRegion = String(own.region || "")
+        break
+      }
+    }
+    if (myRegion === "") myRegion = "left"
+    // Left-to-centre stretching only applies in the left section; in the centre
+    // or right sections hold the configured width so the strip cannot shrink
+    // against its own siblings or overflow past the bar edge.
+    if (myRegion !== "left") {
+      var fixed = Style.spaceReal(configuredWidth)
+      if (Math.abs(fixed - stretchedWidth) >= 1) stretchedWidth = fixed
+      return
+    }
+
     var maximum = Style.spaceReal(maxWidth)
     // The per-lane physical cap, never below the floor: the strip may shrink to
     // what it needs, but a cap that starved it would be worse than no cap.
     var laneCap = laneCapPx(laneCount, maxPerLaneTenths, pixelsPerInch())
     if (isFinite(laneCap)) maximum = Math.max(Style.spaceReal(minWidthForCells), Math.min(maximum, laneCap))
     var gap = Style.spaceReal(stretchGap)
-    var ourMin = Math.max(80, minWidthForCells)
+    var ourMin = Style.spaceReal(Math.max(80, minWidthForCells))
     var origin
     try {
       origin = mapToItem(null, 0, 0)
@@ -292,6 +310,7 @@ BarWidget {
     // 68px with an implicitWidth of 0. Hidden indicators sit on the same x.
     var centreLeft = -1
     var trailing = 0
+    var leftBefore = []
     var partnerX = -1
     var partnerMin = 0
     var partnerCap = Infinity
@@ -322,7 +341,11 @@ BarWidget {
             || name.indexOf("beatdeck") >= 0
             || name.indexOf("nowplaying") >= 0
             || name.indexOf("now-playing") >= 0
-          if (!peer) continue
+          if (!peer) {
+            if (slot.activeItem.visible)
+              leftBefore.push({ x: point.x, w: Math.max(0, Number(slot.implicitWidth) || 0) })
+            continue
+          }
           // Immediate predecessor that also fills: share from ITS left
           // edge (stable) not from our x (which it controls).
           if (point.x >= partnerX) {
@@ -332,6 +355,14 @@ BarWidget {
             partnerCap = slotCap(slot.activeItem)
           }
         }
+      }
+    }
+
+    var between = 0
+    if (partnerX >= 0) {
+      for (var j = 0; j < leftBefore.length; j++) {
+        if (leftBefore[j].x > partnerX && leftBefore[j].x < origin.x)
+          between += leftBefore[j].w
       }
     }
 
@@ -348,7 +379,7 @@ BarWidget {
     }
 
     var holeStart = partnerX >= 0 ? partnerX : origin.x
-    var hole = boundary - holeStart - trailing - gap
+    var hole = boundary - holeStart - between - trailing - gap
     var next
     if (partnerX >= 0 && nPartners > 0) {
       // Split the hole with the preceding stretcher (Now Playing).
@@ -357,23 +388,25 @@ BarWidget {
       // one eating the other. Independent of our current x/width.
       var n = nPartners + 1
       var extra = hole - ourMin - partnerMin
-      if (extra < 0)
+      if (extra < 0) {
         next = hole * ourMin / Math.max(1, ourMin + partnerMin)
-      else if (hole < Style.spaceReal(comfortWidth) + partnerMin) {
-        // Crowded: the gap cannot seat this strip comfortably AND the partner,
-        // so stop bidding for it. Drop to the floor and let the neighbour have
-        // the rest. Splitting the leftover down the middle is only fair when
-        // there is enough of it to make both of us usable; below that it is
-        // just hoarding, and a shorter window costs less than a cramped bar.
-        next = ourMin
       } else {
-        next = ourMin + extra / n
-        // The partner has capped itself under its share; it is yielding.
-        // Take the room it will not use rather than leaving it blank.
-        if (partnerCap < Infinity && partnerCap < hole - next)
-          next = hole - partnerCap
+        if (hole < Style.spaceReal(comfortWidth) + partnerMin) {
+          // Crowded: the gap cannot seat this strip comfortably AND the partner,
+          // so stop bidding for it. Drop to the floor and let the neighbour have
+          // the rest. Splitting the leftover down the middle is only fair when
+          // there is enough of it to make both of us usable; below that it is
+          // just hoarding, and a shorter window costs less than a cramped bar.
+          next = ourMin
+        } else {
+          next = ourMin + extra / n
+          // The partner has capped itself under its share; it is yielding.
+          // Take the room it will not use rather than leaving it blank.
+          if (partnerCap < Infinity && partnerCap < hole - next)
+            next = hole - partnerCap
+        }
+        next = Math.min(next, hole - partnerMin)
       }
-      next = Math.min(next, hole - partnerMin)
     } else {
       next = hole
     }
@@ -493,13 +526,13 @@ BarWidget {
 
   function zoneTooltip(zone) {
     if (!svc) return "Burn Bar: starting up"
+    if (broken && zone !== zoneLocal)
+      return "CLOUD FAULT: " + (svc.lastError || "collector failed")
     // Before the first history.json is parsed every total is zero, and a
     // confident "0 tokens" while burning is a lie. The plugin withholds
     // unknown quotas for the same reason; a tooltip is no different. This is
     // the state Fred caught seconds after a shell restart, 2026-09-20.
     if (!svc.ready) return "Burn Bar: collecting…"
-    if (broken && zone !== zoneLocal)
-      return "CLOUD FAULT: " + (svc.lastError || "collector failed")
     if (zone === zoneFlames) return flamesTooltip()
     var span = windowLabel(svc.windowMinutes || 360)
     if (zone === zoneClaude)
@@ -531,6 +564,7 @@ BarWidget {
         + "\n" + (svc.agyPlanTier !== "" ? svc.agyPlanTier + " plan  ·  " : "")
         + (svc.agyWeekly >= 0 ? "weekly quota " : "5-hour quota ")
         + quotaText(svc.agyQuota, svc.agyLimitsMeasuredAt)
+        + (svc.agyQuota >= 0 && asOfText("agy") !== "" ? "  ·  " + asOfText("agy") : "")
         + (svc.agyLimitsStatus !== "" ? "\n" + svc.agyLimitsStatus : "")
         + adviceLines("agy")
     if (zone === zoneGrok)
@@ -573,15 +607,24 @@ BarWidget {
     var words = { fire: "on fire", steady: "steady burn", cold: "gone cold", unknown: "not measured" }
     var rows = flameRows, now = Date.now(), out = []
     for (var i = 0; i < rows.length; i++) {
-      var id = rows[i].id, live = liveFor(id, now)
+      var id = rows[i].id, live = liveFor(id, now), meta = subMeta(id), limit = primaryLimit(id)
       var line = subName(id).toUpperCase() + "  ·  " + words[rows[i].state]
       // A stale reading says how old it is, so a grey flame explains itself.
-      var seen = Number(subMeta(id).measuredAt) || 0
-      line += live
-        ? "\n" + Math.round(live.used * 100) + "% used  ·  " + Math.round(live.elapsed * 100) + "% of the "
-          + windowWord(primaryLimit(id)) + " gone  ·  on pace within " + Math.round(paceMargin(live.elapsed) * 100) + " pts"
-        : seen > 0 ? "\nlast limit reading " + Qt.formatTime(new Date(seen), "h:mm AP") + ", too old to judge by"
-        : "\nno limit reading to judge it by"
+      var seen = Number(meta.measuredAt) || 0
+      var asOf = asOfText(id)
+      if (live) {
+        line += "\n" + Math.round(live.used * 100) + "% used  ·  " + Math.round(live.elapsed * 100) + "% of the "
+          + windowWord(limit) + " gone  ·  on pace within " + Math.round(paceMargin(live.elapsed) * 100) + " pts"
+          + (asOf !== "" ? "  ·  " + asOf : "")
+      } else if (seen > 0 && svc && svc.limitsStale(meta.measuredAt, meta.live)) {
+        line += "\nlast limit reading " + Qt.formatTime(new Date(seen), "h:mm AP") + ", too old to judge by"
+      } else if (limit && svc && svc.limitExpired(limit)) {
+        line += "\nwindow expired"
+      } else if (limit && seen > 0 && Number(limit.percent) >= 0) {
+        line += "\nwindow untouched"
+      } else {
+        line += "\nno limit reading to judge it by"
+      }
       if (id === "claude" && claudeSessionHeat.hot)
         line += "\n5-hour window " + Math.round(claudeSessionHeat.used * 100) + "%  ·  resets "
           + Qt.formatDateTime(new Date(claudeSessionHeat.resetsMs), "h:mm AP")
@@ -634,7 +677,14 @@ BarWidget {
     }
     return out
   }
-  function focusOk(id) { return focusLanes.length === 0 || focusLanes.indexOf(id) >= 0 }
+  function focusOk(id) {
+    if (focusLanes.length === 0) return true
+    if (focusLanes.indexOf(id) >= 0) return true
+    var all = knownLanes()
+    for (var i = 0; i < focusLanes.length; i++)
+      if (all.indexOf(focusLanes[i]) >= 0) return false
+    return true
+  }
 
   // The cockpit's two view choices live with the lanes, because the same right
   // click menu sets all three. "budget" leads each card with how much of the
@@ -660,7 +710,8 @@ BarWidget {
     // "All" is every box ticked, so unticking one from there means everything
     // EXCEPT that one - which is what a row of ticked checkboxes promises.
     var all = knownLanes()
-    var next = focusLanes.length === 0 ? all.slice() : focusLanes.slice()
+    var valid = focusLanes.filter(function(x) { return all.indexOf(x) >= 0 })
+    var next = valid.length === 0 ? all.slice() : valid
     var at = next.indexOf(id)
     if (at >= 0) next.splice(at, 1)
     else next.push(id)
@@ -695,8 +746,12 @@ BarWidget {
     try { paceAckFile.setText("{}") } catch (e) { /* a warning is not worth a crash */ }
   }
 
-  function syncServiceSettings() { if (svc) svc.settings = settings || ({}) }
-  onSvcChanged: syncServiceSettings()
+  function syncServiceSettings() {
+    if (!svc) return
+    svc.settings = settings || ({})
+    svc.settingsSynced = true
+  }
+  onSvcChanged: { syncServiceSettings(); pushBuckets() }
   onSettingsChanged: syncServiceSettings()
 
   // ── theme palette ─────────────────────────────────────────────────────────
@@ -878,22 +933,21 @@ BarWidget {
     return root.norm(idx >= 0 && idx < b.length ? Number(b[idx].claude || 0) : 0, root.claudeRef)
   }
 
-  // Codex mirrors it: newest sits against the divider and time runs rightward.
+  // Codex mirrors Claude only when paired beside it on the shared "now" divider.
+  // Otherwise the lane is drawn newest-last (see newestLast on codexLane).
   function codexLevel(i) {
     var b = root.buckets
     if (!b || !b.length) return 0
-    // Mirrored only when it HAS a partner. Alone, the lane is drawn newest-last
-    // (see newestLast on codexLane), so the cells must be filled that way too:
-    // a Codex-only machine showed its history backwards.
-    var idx = root.cloudAgents === 1 ? b.length - root.cellCount + i : b.length - 1 - i
+    var idx = root.codexMirrored ? b.length - 1 - i : b.length - root.cellCount + i
     return root.norm(idx >= 0 && idx < b.length ? Number(b[idx].codex || 0) : 0, root.codexRef)
   }
 
-  // Grok rides after Codex: oldest→newest left to right, same token scale.
+  // Grok mirrors Claude when it takes the right side of the "now" divider
+  // (grokAsRight); otherwise it runs oldest→newest left to right.
   function grokLevel(i) {
     var b = root.buckets
     if (!b || !b.length) return 0
-    var idx = b.length - root.cellCount + i
+    var idx = root.grokAsRight ? b.length - 1 - i : b.length - root.cellCount + i
     return root.norm(idx >= 0 && idx < b.length ? Number(b[idx].grok || 0) : 0, root.grokRef)
   }
 
@@ -996,8 +1050,9 @@ BarWidget {
   // exists while it has something to say.
   readonly property var worstPace: {
     var none = { text: "", short: "", third: "", mult: "", color: urgent, ratio: 0, stage: 0, key: "", resets: 0 }
-    if (!svc) return none
+    if (!svc || root.broken) return none
     void svc.limitsTick   // the rest time counts down even when no new sample lands
+    var now = Date.now()
     var rows = [["CLAUDE", svc.claudeWeeklyPace, "claude|weekly", Math.min(1, svc.claudeWeekly)],
                 ["CODEX", svc.codexWeeklyPace, "codex|weekly", Math.min(1, svc.codexWeekly)],
                 ["GROK", svc.grokWeeklyPace, "grok|weekly", Math.min(1, svc.grokWeekly)],
@@ -1009,27 +1064,31 @@ BarWidget {
       if (!pace) continue
       // A lane the user unticked has no card and no cells, so it gets no badge
       // either: with Codex hidden the strip still said "SPENT" about Codex.
-      if (!focusOk(rows[i][2].split("|")[0])) continue
-      var r = Number(pace.ratio)
-      if (!(r > 1.05) || r <= best.ratio) continue
-      var stage = paceStage(r, rows[i][3])
       var key = rows[i][2]
+      var id = key.split("|")[0]
+      if (!focusOk(id)) continue
+      var r = Number(pace.ratio)
+      if (!(r > 1.05)) continue
+      var stage = paceStage(r, rows[i][3])
+      if (!(stage > 0)) continue
+      if (!(stage > best.stage || (stage === best.stage && r > best.ratio))) continue
       // The window instance, not a moving target: backOnPaceAt shifts with every
       // percentage change and would re-open a warning that was already answered.
       var resets = Number(pace.resetsMs) || 0
       // Answered already, and nothing has got worse since: stay quiet.
       var seen = root.paceAck ? root.paceAck[key] : null
       if (seen && Number(seen.stage) >= stage && Number(seen.resets) === resets) continue
-      var mult = (r >= 10 ? Math.round(r) : r.toFixed(1)) + "x"
       // What to DO, not how bad: "7.6x OVER" made Fred ask whether 1.0x meant
       // on target. A multiplier is data; "rest it 7 hours" is guidance. The
       // colour and the pulse still carry the severity.
-      var live = liveFor(key.split("|")[0], Date.now())
+      var live = liveFor(id, now)
+      if (live && !live.spent && !live.over) continue
+      var mult = (r >= 10 ? Math.round(r) : r.toFixed(1)) + "x"
       var word = !live ? mult + " OVER" : live.spent ? "SPENT" : "REST " + spanShort(live.comeBackMs)
       best = { text: rows[i][0] + "  " + word,
                short: word, third: !live || live.spent ? word : spanShort(live.comeBackMs), mult: mult,
                stage: stage, key: key, resets: resets,
-               color: r > 1.5 ? urgent : Qt.lighter(urgent, 1.35), ratio: r }
+               color: stage >= 2 || r > 1.5 ? urgent : Qt.lighter(urgent, 1.35), ratio: r }
     }
     // A hot 5-hour window outranks a week that is merely over pace, not one
     // that is spent or way over (sessionOutranks). Answered the same way,
@@ -1038,7 +1097,7 @@ BarWidget {
     if (sessionOutranks(best.stage, heat) && focusOk("claude")) {
       var sseen = root.paceAck ? root.paceAck["claude|session"] : null
       if (!(sseen && Number(sseen.stage) >= heat.stage && Number(sseen.resets) === heat.resetsMs)) {
-        var sw = sessionChipWords(heat, Date.now())
+        var sw = sessionChipWords(heat, now)
         return { text: sw.text, short: sw.short, third: sw.third, mult: sw.mult,
                  stage: heat.stage, key: "claude|session", resets: heat.resetsMs,
                  color: urgent, session: true }
@@ -1066,13 +1125,14 @@ BarWidget {
   // when a provider reports, but the clock never stops: a subscription left
   // alone gets further ahead every second, so elapsed is worked out from the
   // reset and the present, not read from the last collector run. Pure.
-  function paceLive(percent, resetsMs, windowMs, nowMs) {
+  function paceLive(percent, resetsMs, windowMs, nowMs, wallNowMs) {
     var p = Number(percent), reset = Number(resetsMs), span = Number(windowMs), now = Number(nowMs)
-    if (!(p >= 0) || !(reset > 0) || !(span > 0) || !(now > 0) || now >= reset) return null
+    var wall = wallNowMs === undefined ? now : Number(wallNowMs)
+    if (!(p >= 0) || !(reset > 0) || !(span > 0) || !(now > 0) || !(wall > 0) || now >= reset || wall >= reset) return null
     p = Math.min(1, p)
     var left = reset - now
     var e = Math.max(0, Math.min(1, 1 - left / span))
-    var out = { used: p, elapsed: e, leftMs: left, windowMs: span, resetsMs: reset,
+    var out = { used: p, elapsed: e, leftMs: Math.max(0, reset - wall), windowMs: span, resetsMs: reset,
                 banked: 0, bankedMs: 0, behind: 0, over: false, comeBackAt: 0, comeBackMs: 0,
                 room: 0, spent: p >= 0.995 }
     if (out.spent) {
@@ -1082,7 +1142,7 @@ BarWidget {
       out.behind = Math.max(0, p - e)
       out.over = true
       out.comeBackAt = reset
-      out.comeBackMs = left
+      out.comeBackMs = Math.max(0, reset - wall)
     } else if (e > p) {
       // The share of the plan an even spend would have used by now and did not.
       out.banked = e - p
@@ -1094,8 +1154,18 @@ BarWidget {
       // grace a sub is on pace, not told to go away.
       out.over = out.behind > 0.01 && (e <= 0 || p / e > 1.05)
       // Stop now and the even-spend line catches up when elapsed reaches used.
-      out.comeBackAt = Math.min(reset, reset - span * (1 - p))
-      out.comeBackMs = Math.max(0, out.comeBackAt - now)
+      // When standingAt rewound to an older measurement (burning or outrun
+      // snapshot), rebase an already-passed catch-up time onto wall-clock now
+      // so we never print a past timestamp or sort a stale past date first.
+      var rawAt = Math.min(reset, reset - span * (1 - p))
+      var rawMs = Math.max(0, rawAt - now)
+      if (wall > now && rawAt <= wall) {
+        out.comeBackAt = Math.min(reset, wall + rawMs)
+        out.comeBackMs = Math.max(0, out.comeBackAt - wall)
+      } else {
+        out.comeBackAt = rawAt
+        out.comeBackMs = Math.max(0, rawAt - wall)
+      }
     }
     // What is left of the plan over what is left of the clock. 1 is exactly on
     // pace, 2 means the rest of the window can take twice an even spend. The
@@ -1146,25 +1216,28 @@ BarWidget {
   // bucket instead. intoBucket is how far through the current bucket we are,
   // 0..1. Pure.
   function burnNow(current, previous, intoBucket) {
-    var f = Math.max(0, Math.min(1, Number(intoBucket) || 0))
+    var v = intoBucket === null || intoBucket === "" ? NaN : Number(intoBucket)
+    var f = isFinite(v) ? Math.max(0, Math.min(1, v)) : 1
     return Math.max(Number(current) || 0, (Number(previous) || 0) * (1 - f))
   }
 
   // The newest and the one-before heat cells for a lane, in that lane's own
-  // order: Codex runs newest-first beside a partner, everything else newest-last.
+  // order: mirrored lanes beside the "now" divider run newest-first, others newest-last.
   function laneBurn(id, nowMs) {
     var n = root.cellCount
     var b = root.buckets
     var mins = svc ? Number(svc.bucketMinutes) || 0 : 0
     var start = b && b.length ? Number(b[b.length - 1].t) || 0 : 0
     var into = mins > 0 && start > 0 ? (Number(nowMs) - start) / (mins * 60000) : 1
-    if (id === "codex" && root.cloudAgents > 1) return burnNow(codexLevel(0), codexLevel(1), into)
+    if (id === "codex" && root.codexMirrored) return burnNow(codexLevel(0), codexLevel(1), into)
+    if (id === "grok" && root.grokAsRight) return burnNow(grokLevel(0), grokLevel(1), into)
     var level = id === "claude" ? claudeLevel : id === "codex" ? codexLevel : id === "grok" ? grokLevel
       : id === "kimi" ? kimiLevel : id === "zcode" ? zcodeLevel : id === "agy" ? agyLevel : null
     return level ? burnNow(level(n - 1), level(n - 2), into) : 0
   }
 
   readonly property var flameRows: {
+    if (!root.flames) return []
     void (svc ? svc.limitsTick : 0)
     void root.buckets
     var now = Date.now(), rows = []
@@ -1179,8 +1252,9 @@ BarWidget {
   // been seen at all (unknown).
   readonly property var flameItems: {
     var one = function (s) { return [{ state: s, burn: 0, ids: [], pulse: false }] }
-    if (!svc || !ready) return one("waiting")
+    if (!svc) return one("waiting")
     if (broken) return one("fault")
+    if (!ready) return one("waiting")
     var groups = flameGroups(flameRows, sessionClaimsPulse ? "claude" : "")
     return groups.length > 0 ? groups : one("unknown")
   }
@@ -1515,7 +1589,8 @@ BarWidget {
     var limit = primaryLimit(id)
     if (!limitUsable(id, limit) || !limit.pace) return null
     var reset = Number(limit.pace.resetsMs) || Date.parse(String(limit.resetsAt || ""))
-    return paceLive(limit.percent, reset, limit.pace.windowMs, standingAt(id, nowMs))
+    var wall = Number(nowMs) || Date.now()
+    return paceLive(limit.percent, reset, limit.pace.windowMs, standingAt(id, wall), wall)
   }
   function windowWord(limit) {
     var label = String((limit && limit.label) || "")
@@ -1587,9 +1662,14 @@ BarWidget {
     }
     if (g.rest.length > 0) {
       var first = g.rest[0]
-      return "first back on pace: " + subName(first.id) + ", "
-        + (first.spent ? "at its reset " : "") + Qt.formatDateTime(new Date(first.comeBackAt), "ddd h:mm AP")
-        + " (in " + spanWords(first.comeBackAt - now) + ")"
+      var restLive = liveFor(first.id, now)
+      var at = restLive && restLive.comeBackAt > now ? restLive.comeBackAt : first.comeBackAt
+      if (at > now) {
+        return "first back on pace: " + subName(first.id) + ", "
+          + (first.spent ? "at its reset " : "") + Qt.formatDateTime(new Date(at), "ddd h:mm AP")
+          + " (in " + spanWords(at - now) + ")"
+      }
+      return subName(first.id) + " is nearly back on pace"
     }
     return "use whichever you like: spend evenly and every plan makes it"
   }
@@ -1603,6 +1683,7 @@ BarWidget {
     if (live.over)
       return "come back in " + spanWords(live.comeBackMs) + " if you stop now ("
         + Qt.formatDateTime(new Date(live.comeBackAt), "ddd h:mm AP") + ")"
+        + (bare !== true && asOfText(id) !== "" ? "  ·  " + asOfText(id) : "")
     if (live.banked >= 0.01)
       return Math.round(live.banked * 100) + "% banked, about " + spanWords(live.bankedMs) + " ahead"
         + (bare !== true && asOfText(id) !== "" ? "  ·  " + asOfText(id) : "")
@@ -1617,7 +1698,10 @@ BarWidget {
     var g = guidance
     if (!showAdvice || !g || g.count < 2 || g.pick === "" || pickBurning()) return none
     var name = subName(g.pick).toUpperCase()
-    return { text: "USE " + name, short: name, third: name, mult: name.charAt(0),
+    return { text: "USE " + name,
+             short: g.pick === "agy" ? "USE AGY" : name,
+             third: g.pick === "agy" ? "AGY" : name,
+             mult: name.charAt(0),
              color: subColor(g.pick), advice: true }
   }
   // A warning outranks advice: what to stop comes before what to start.
@@ -1649,8 +1733,8 @@ BarWidget {
   // visible agents. Drives every global effect: under-glow, sparks, frame rate.
   readonly property real energy: Math.max(
       root.broken || !root.showClaude ? 0 : root.claudeLevel(root.cellCount - 1),
-      root.broken || !root.showCodex ? 0 : root.codexLevel(0),
-      root.broken || !root.showGrok ? 0 : root.grokLevel(root.cellCount - 1),
+      root.broken || !root.showCodex ? 0 : root.codexLevel(root.codexMirrored ? 0 : root.cellCount - 1),
+      root.broken || !root.showGrok ? 0 : root.grokLevel(root.grokAsRight ? 0 : root.cellCount - 1),
       root.broken || !root.showKimi ? 0 : root.kimiLevel(root.cellCount - 1),
       root.broken || !root.showZcode ? 0 : root.zcodeLevel(root.cellCount - 1),
       root.broken || !root.showAgy ? 0 : root.agyLevel(root.cellCount - 1),
@@ -1679,7 +1763,7 @@ BarWidget {
     id: emberClock
     // 20fps while something is burning, 5fps when nothing is: the idle swell is
     // a slow drift and does not need frame-accurate updates on battery.
-    readonly property bool resting: root.idle && !root.localActive
+    readonly property bool resting: root.idle && !(root.showLocal && root.localActive)
     interval: resting ? 200 : 50
     running: root.emberFlicker && root.visible && !root.broken && !root.flames
     repeat: true
@@ -1800,14 +1884,14 @@ BarWidget {
   Connections {
     target: root.svc
     // The flames draw no shockwave, so new burn starts no animation behind them.
-    enabled: !root.flames
-    function onClaudePulseChanged() { claudeImpact.restart() }
-    function onCodexPulseChanged() { codexImpact.restart() }
-    function onGrokPulseChanged() { grokImpact.restart() }
-    function onKimiPulseChanged() { kimiImpact.restart() }
-    function onZcodePulseChanged() { zcodeImpact.restart() }
-    function onAgyPulseChanged() { agyImpact.restart() }
-    function onLocalPulseChanged() { localImpact.restart() }
+    enabled: !root.flames && root.visible
+    function onClaudePulseChanged() { if (root.visible && root.showClaude) claudeImpact.restart() }
+    function onCodexPulseChanged() { if (root.visible && root.showCodex) codexImpact.restart() }
+    function onGrokPulseChanged() { if (root.visible && root.showGrok) grokImpact.restart() }
+    function onKimiPulseChanged() { if (root.visible && root.showKimi) kimiImpact.restart() }
+    function onZcodePulseChanged() { if (root.visible && root.showZcode) zcodeImpact.restart() }
+    function onAgyPulseChanged() { if (root.visible && root.showAgy) agyImpact.restart() }
+    function onLocalPulseChanged() { if (root.visible && root.showLocal) localImpact.restart() }
   }
 
   // ── one lane of thermal cells ─────────────────────────────────────────────
@@ -1834,7 +1918,7 @@ BarWidget {
     // Fred's one-pulse rule: only the flame holding Claude breathes, and only
     // while its 5-hour window is the thing that bites.
     opacity: pulsing ? root.pulse(1800, 1.0, 0.4) : 1
-    readonly property PulseTicket ticket: PulseTicket { active: pf.pulsing && root.visible }
+    readonly property PulseTicket ticket: PulseTicket { active: pf.pulsing && root.visible && root.flames }
 
     Shape {
       anchors.fill: parent
@@ -1898,12 +1982,13 @@ BarWidget {
     // Which instrument's fault this lane shows. Cloud lanes follow the
     // collector; the local lane never does.
     property bool faulted: root.broken
+    property bool idle: root.idle
 
     readonly property real slot: width / Math.max(1, count)
     readonly property real cellWidth: Math.max(1, slot - Style.spaceReal(1))
 
     Repeater {
-      model: lane.count
+      model: lane.visible ? lane.count : 0
       delegate: Item {
         id: cell
         required property int index
@@ -1924,7 +2009,7 @@ BarWidget {
           ? Math.sin(root.emberPhase * 2 + index * 0.8 * lane.phaseSign) * 0.06 * level
             + Math.sin(root.emberPhase * 3 - index * 0.4 * lane.phaseSign) * 0.035 * level
           : 0
-        readonly property real idleSwell: root.idle && !root.broken
+        readonly property real idleSwell: lane.idle && !lane.faulted
           ? 0.06 + Math.sin(root.driftPhase + index * 0.42 * lane.phaseSign) * 0.05 : 0
 
         // Motion (flicker, idle drift, impact) rides on top of the sample.
@@ -1997,7 +2082,7 @@ BarWidget {
         // it can never leak a border onto the fill.
         Rectangle {
           id: liveRing
-          visible: cell.live && !root.idle && !lane.faulted && root.visible
+          visible: cell.live && !lane.idle && !lane.faulted && root.visible
           anchors.centerIn: parent
           width: parent.width
           height: cell.cellHeight
@@ -2062,7 +2147,7 @@ BarWidget {
       // actually being on screen, and the fill sits at full whenever the beat
       // is off so a quota that drops under 90% mid-pulse is not left dim.
       readonly property bool beating: !gauge.unknown && gauge.percent >= 0.9 && gauge.visible && root.visible
-        && !root.sessionClaimsPulse
+        && !root.flames && !root.sessionClaimsPulse
       opacity: beating ? root.pulse(1400, 1.0, 0.35) : 1
       readonly property PulseTicket ticket: PulseTicket { active: fill.beating }
     }
@@ -2087,7 +2172,7 @@ BarWidget {
     text: ""
     labelVisible: false
     hasVisualContent: true
-    fixedWidth: root.stripWidth
+    fixedWidth: root.vertical ? root.barSize : root.stripWidth
     active: false
     useActiveColor: false
     // Tooltips are driven per zone from the hover overlay below, which owns the
@@ -2107,7 +2192,8 @@ BarWidget {
       color: root.energyColor
       border.width: 0
       opacity: 0.05 + 0.20 * Math.pow(root.energy, 1.4)
-        + 0.12 * Math.max(root.claudeFlash, Math.max(root.codexFlash, Math.max(root.grokFlash, root.localFlash)))
+        + 0.12 * Math.max(root.claudeFlash, root.codexFlash, root.grokFlash,
+                          root.kimiFlash, root.zcodeFlash, root.agyFlash, root.localFlash)
       Behavior on opacity { NumberAnimation { duration: 300 } }
     }
 
@@ -2125,17 +2211,26 @@ BarWidget {
       anchors.leftMargin: Style.spaceReal(2)
       anchors.verticalCenter: parent.verticalCenter
 
+      // Never let the chip starve the strip below its fixed furniture plus a
+      // minimal readable lane width (especially on vertical or squeezed bars).
+      readonly property real furniture: graph.ruleWidth + graph.gaugesSpace + graph.dividerSpace
+        + graph.grokSepSpace + graph.kimiSepSpace + graph.zcodeSepSpace + graph.agySepSpace
+      readonly property real minGraphWidth: root.cloudAgents > 0
+        ? Math.ceil((furniture + root.cloudAgents * Style.spaceReal(4)) / (root.showLocal ? 0.75 : 1))
+        : (root.showLocal ? Style.spaceReal(24) : 0)
+      readonly property real availForChip: Math.max(0, parent.width - Style.space(6) - Style.spaceReal(4) - minGraphWidth)
+      readonly property real maxWidth: Math.min(availForChip, Math.max(Style.spaceReal(52), root.stripWidth * 0.42))
       // The flames carry pace in colour alone; the words move to the tooltip.
-      readonly property bool showing: root.stripChip.text !== "" && !root.flames
+      readonly property bool showing: root.stripChip.text !== "" && !root.flames && maxWidth >= Style.spaceReal(16)
       readonly property real pad: Style.spaceReal(7)
-      readonly property real maxWidth: Math.max(Style.spaceReal(52), root.stripWidth * 0.42)
       readonly property string label: measureFull.implicitWidth + pad <= maxWidth ? root.stripChip.text
         : measureShort.implicitWidth + pad <= maxWidth ? root.stripChip.short
         : measureThird.implicitWidth + pad <= maxWidth ? root.stripChip.third
         : root.stripChip.mult
 
+      clip: true
       height: Math.max(Style.spaceReal(10), Math.min(parent.height - Style.spaceReal(3), Style.spaceReal(13)))
-      width: Math.min(maxWidth, chipText.implicitWidth + pad)
+      width: Math.max(0, Math.min(maxWidth, chipText.implicitWidth + pad))
       opacity: showing ? 1 : 0
       visible: opacity > 0.01
       // Answered warnings fade rather than blink out: the eye should see it
@@ -2214,7 +2309,7 @@ BarWidget {
         border.color: Qt.rgba(root.flameInk.r, root.flameInk.g, root.flameInk.b, 0.45)
       }
       Repeater {
-        model: root.flameItems
+        model: root.flames ? root.flameItems : []
         delegate: PaceFlame {
           required property var modelData
           required property int index
@@ -2236,16 +2331,18 @@ BarWidget {
       anchors.left: parent.left
       anchors.leftMargin: Style.space(3) + (overChip.visible ? overChip.width + Style.spaceReal(4) : 0)
       anchors.verticalCenter: parent.verticalCenter
-      width: parent.width - Style.space(6) - (overChip.visible ? overChip.width + Style.spaceReal(4) : 0)
+      width: Math.max(0, parent.width - Style.space(6) - (overChip.visible ? overChip.width + Style.spaceReal(4) : 0))
       height: Math.max(Style.space(12), Math.round(parent.height * 0.62))
 
       readonly property int gaugeWidth: root.showGauges ? Style.space(3) : 0
       readonly property int gaugeGap: root.showGauges ? Style.space(3) : 0
       readonly property int dividerWidth: Style.space(3)
       // The local lane gets a quarter of the strip, never a third. It is a
-      // supporting instrument: the cloud agents are what costs money.
-      readonly property real localWidth: root.showLocal ? Math.round(width * 0.25) : 0
-      readonly property int ruleWidth: root.showLocal ? Style.space(4) : 0
+      // supporting instrument: the cloud agents are what costs money. When no
+      // cloud lane is shown, local takes the whole strip with no hard rule.
+      readonly property real localWidth: !root.showLocal ? 0
+        : root.cloudAgents === 0 ? Math.max(0, width) : Math.max(0, Math.round(width * 0.25))
+      readonly property int ruleWidth: root.showLocal && root.cloudAgents > 0 ? Style.space(4) : 0
       readonly property int grokSep: Style.space(2)
       readonly property bool showDivider: (root.showClaude && root.showCodex) || root.grokAsRight
       // Zcode draws no gauge (no quota to show), so it must not buy gauge
@@ -2312,30 +2409,38 @@ BarWidget {
       readonly property real codexGaugeSpace: root.showGauges && root.showCodex ? gaugeGap + gaugeWidth : 0
       readonly property real grokGaugeSpace: root.showGauges && root.showGrok ? gaugeGap + gaugeWidth : 0
       readonly property real kimiGaugeSpace: root.showGauges && root.showKimi ? gaugeGap + gaugeWidth : 0
-      readonly property bool agyOnlyCloud: root.showAgy && !root.showClaude && !root.showCodex
-        && !root.showGrok && !root.showKimi && !root.showZcode
+      // Half of the hard rule belongs to whichever visible cloud lane sits rightmost.
+      readonly property string lastCloudZone: root.showZcode ? "zcode"
+        : root.showKimi ? "kimi"
+        : root.showGrok ? "grok"
+        : root.showCodex ? "codex"
+        : root.showClaude ? "claude"
+        : root.showAgy ? "agy"
+        : ""
       readonly property real agyZoneStart: 0
       readonly property real agyZoneWidth: root.showAgy
-        ? agyGaugeSpace + agyLaneWidth + agySepSpace + (agyOnlyCloud ? ruleWidth / 2 : 0) : 0
+        ? agyGaugeSpace + agyLaneWidth + agySepSpace + (lastCloudZone === "agy" ? ruleWidth / 2 : 0) : 0
       readonly property real claudeZoneStart: agyZoneStart + agyZoneWidth
-      readonly property real claudeZoneWidth:
-        claudeGaugeSpace + claudeLaneWidth + (showDivider ? dividerWidth / 2 : 0)
+      readonly property real claudeZoneWidth: root.showClaude
+        ? claudeGaugeSpace + claudeLaneWidth + (showDivider ? dividerWidth / 2 : 0)
+          + (lastCloudZone === "claude" ? ruleWidth / 2 : 0) : 0
       readonly property real codexZoneStart: claudeZoneStart + claudeZoneWidth
-      readonly property real codexZoneWidth:
-        (showDivider ? dividerWidth / 2 : 0) + codexLaneWidth + codexGaugeSpace
+      readonly property real codexZoneWidth: root.showCodex
+        ? (showDivider && !root.grokAsRight ? dividerWidth / 2 : 0) + codexLaneWidth + codexGaugeSpace
+          + (lastCloudZone === "codex" ? ruleWidth / 2 : 0) : 0
       readonly property real grokZoneStart: codexZoneStart + codexZoneWidth
-      readonly property real grokZoneWidth:
-        grokSepSpace + grokLaneWidth + grokGaugeSpace
+      readonly property real grokZoneWidth: root.showGrok
+        ? (root.grokAsRight ? dividerWidth / 2 : 0) + grokSepSpace + grokLaneWidth + grokGaugeSpace
+          + (lastCloudZone === "grok" ? ruleWidth / 2 : 0) : 0
       readonly property real kimiZoneStart: grokZoneStart + grokZoneWidth
-      // The half of the rule belongs to whichever cloud lane is last: Zcode,
-      // Kimi, or Antigravity when it is the only cloud lane.
-      readonly property real kimiZoneWidth:
-        kimiSepSpace + kimiLaneWidth + kimiGaugeSpace + (root.showZcode || agyOnlyCloud ? 0 : ruleWidth / 2)
+      readonly property real kimiZoneWidth: root.showKimi
+        ? kimiSepSpace + kimiLaneWidth + kimiGaugeSpace
+          + (lastCloudZone === "kimi" ? ruleWidth / 2 : 0) : 0
       readonly property real zcodeZoneStart: kimiZoneStart + kimiZoneWidth
       readonly property real zcodeZoneWidth: root.showZcode
-        ? zcodeSepSpace + zcodeLaneWidth + ruleWidth / 2 : 0
+        ? zcodeSepSpace + zcodeLaneWidth + (lastCloudZone === "zcode" ? ruleWidth / 2 : 0) : 0
       readonly property real localZoneStart: zcodeZoneStart + zcodeZoneWidth
-      readonly property real localZoneWidth: Math.max(0, width - localZoneStart)
+      readonly property real localZoneWidth: root.showLocal ? Math.max(0, width - localZoneStart) : 0
 
       function zoneAt(x) {
         if (root.showAgy && x < claudeZoneStart) return root.zoneAgy
@@ -2392,7 +2497,7 @@ BarWidget {
           Rectangle {
             anchors.bottom: parent.bottom
             anchors.horizontalCenter: parent.horizontalCenter
-            width: parent.width - Style.spaceReal(3)
+            width: Math.max(0, parent.width - Style.spaceReal(3))
             height: Style.spaceReal(1.5)
             radius: height / 2
             color: parent.accent
@@ -2488,7 +2593,8 @@ BarWidget {
           radius: width / 2
           color: root.bar ? root.bar.barForeground : Commons.Color.foreground
           border.width: 0
-          opacity: 0.38 + 0.55 * Math.max(root.claudeFlash, root.codexFlash)
+          opacity: 0.38 + 0.55 * Math.max(root.claudeFlash,
+            root.showCodex ? root.codexFlash : root.grokAsRight ? root.grokFlash : 0)
         }
 
         // Filament caps: two bright points that mark the exact instant of now.
@@ -2504,12 +2610,14 @@ BarWidget {
             color: root.energyColor
             border.width: 0
             opacity: 0.35 + 0.5 * root.energy
-            scale: 1 + 0.6 * Math.max(root.claudeFlash, root.codexFlash)
+            scale: 1 + 0.6 * Math.max(root.claudeFlash,
+              root.showCodex ? root.codexFlash : root.grokAsRight ? root.grokFlash : 0)
           }
         }
 
         // Impact rings: one flick outward per side when new burn lands.
         Rectangle {
+          visible: root.visible && root.showClaude && root.claudeFlash > 0.01
           anchors.centerIn: parent
           width: Style.spaceReal(3) + root.claudeFlash * Style.spaceReal(10)
           height: width
@@ -2520,6 +2628,7 @@ BarWidget {
           opacity: root.claudeFlash * 0.85
         }
         Rectangle {
+          visible: root.visible && root.showCodex && root.codexFlash > 0.01
           anchors.centerIn: parent
           width: Style.spaceReal(3) + root.codexFlash * Style.spaceReal(10)
           height: width
@@ -2528,6 +2637,17 @@ BarWidget {
           border.width: Style.spaceReal(1)
           border.color: root.codexHot
           opacity: root.codexFlash * 0.85
+        }
+        Rectangle {
+          visible: root.visible && root.grokAsRight && root.grokFlash > 0.01
+          anchors.centerIn: parent
+          width: Style.spaceReal(3) + root.grokFlash * Style.spaceReal(10)
+          height: width
+          radius: width / 2
+          color: "transparent"
+          border.width: Style.spaceReal(1)
+          border.color: root.grokHot
+          opacity: root.grokFlash * 0.85
         }
       }
 
@@ -2540,9 +2660,9 @@ BarWidget {
         anchors.verticalCenter: parent.verticalCenter
         count: root.cellCount
         cold: root.codexCold; warm: root.codexWarm; hot: root.codexHot
-        newestLast: root.cloudAgents === 1
+        newestLast: !root.codexMirrored
         flash: root.codexFlash
-        phaseSign: -1
+        phaseSign: root.codexMirrored ? -1 : 1
         levelAt: function(i) { return root.codexLevel(i) }
       }
 
@@ -2551,7 +2671,7 @@ BarWidget {
       // from the corner of your eye; it means tokens just left the building.
       Rectangle {
         id: claudeWave
-        visible: root.claudeFlash > 0.01
+        visible: root.visible && root.showClaude && root.claudeFlash > 0.01
         width: Style.spaceReal(3)
         height: graph.height
         radius: width / 2
@@ -2563,14 +2683,14 @@ BarWidget {
       }
       Rectangle {
         id: codexWave
-        visible: root.codexFlash > 0.01
+        visible: root.visible && root.showCodex && root.codexFlash > 0.01
         width: Style.spaceReal(3)
         height: graph.height
         radius: width / 2
         color: root.codexHot
         border.width: 0
         anchors.verticalCenter: parent.verticalCenter
-        x: codexLane.x + codexLane.width * root.codexWave - width / 2
+        x: codexLane.x + codexLane.width * (codexLane.newestLast ? (1 - root.codexWave) : root.codexWave) - width / 2
         opacity: root.codexFlash * 0.55
       }
 
@@ -2616,9 +2736,9 @@ BarWidget {
         anchors.verticalCenter: parent.verticalCenter
         count: root.cellCount
         cold: root.grokCold; warm: root.grokWarm; hot: root.grokHot
-        newestLast: true
+        newestLast: !root.grokAsRight
         flash: root.grokFlash
-        phaseSign: 1
+        phaseSign: root.grokAsRight ? -1 : 1
         levelAt: function(i) { return root.grokLevel(i) }
       }
 
@@ -2689,14 +2809,14 @@ BarWidget {
 
       Rectangle {
         id: grokWave
-        visible: root.grokFlash > 0.01
+        visible: root.visible && root.showGrok && root.grokFlash > 0.01
         width: Style.spaceReal(3)
         height: graph.height
         radius: width / 2
         color: root.grokHot
         border.width: 0
         anchors.verticalCenter: parent.verticalCenter
-        x: grokLane.x + grokLane.width * root.grokWave - width / 2
+        x: grokLane.x + grokLane.width * (grokLane.newestLast ? (1 - root.grokWave) : root.grokWave) - width / 2
         opacity: root.grokFlash * 0.55
       }
 
@@ -2721,7 +2841,7 @@ BarWidget {
       // a wall between them rather than a gap you might read as a pause.
       Item {
         id: localRule
-        visible: root.showLocal
+        visible: root.showLocal && root.cloudAgents > 0
         width: graph.ruleWidth
         height: parent.height
         // After the LAST cloud lane. Kimi is laid out after Grok and Zcode
@@ -2752,7 +2872,7 @@ BarWidget {
         anchors.left: localRule.right
         anchors.verticalCenter: parent.verticalCenter
 
-        readonly property color state: !root.localOnline ? root.urgent
+        readonly property color stateColor: !root.localOnline ? root.urgent
           : root.localActive ? root.localHot : root.okGreen
         readonly property real core: Math.max(Style.spaceReal(4),
           Math.min(width * 0.34, parent.height * 0.62))
@@ -2774,7 +2894,7 @@ BarWidget {
             width: parent.width * (1.05 + 0.45 * Math.min(1, root.localLoad / 100))
             height: width
             radius: width / 2
-            color: localZone.state
+            color: localZone.stateColor
             border.width: 0
             opacity: root.localActive ? 0.30 : 0.14
             Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
@@ -2787,19 +2907,19 @@ BarWidget {
             width: parent.width * 0.66
             height: width
             radius: width / 2
-            color: localZone.state
+            color: localZone.stateColor
             border.width: 0
             Behavior on color { ColorAnimation { duration: 260 } }
 
             // Both beats are gated on the lane actually being shown, and each
             // property sits at rest whenever its beat is off.
-            readonly property bool throbbing: root.localActive && root.visible && root.showLocal
-              && !root.sessionClaimsPulse
+            readonly property bool throbbing: root.localActive && root.visible && !root.flames
+              && localZone.visible && root.showLocal && !root.sessionClaimsPulse
             scale: throbbing ? root.pulse(960, 0.94, 1.16) : 1
             readonly property PulseTicket throbTicket: PulseTicket { active: coreDot.throbbing }
             // Offline is a fault, and faults strobe rather than breathe.
-            readonly property bool strobing: !root.localOnline && root.visible && root.showLocal
-              && !root.sessionClaimsPulse
+            readonly property bool strobing: !root.localOnline && root.visible && !root.flames
+              && localZone.visible && root.showLocal && !root.sessionClaimsPulse
             opacity: strobing ? root.pulse(1240, 1.0, 0.25) : 1
             readonly property PulseTicket strobeTicket: PulseTicket { active: coreDot.strobing }
           }
@@ -2817,6 +2937,7 @@ BarWidget {
 
           // Ignition ring on a load surge.
           Rectangle {
+            visible: root.visible && root.showLocal && root.localFlash > 0.01
             anchors.centerIn: parent
             width: parent.width * (0.7 + root.localFlash * 1.5)
             height: width
@@ -2840,7 +2961,8 @@ BarWidget {
           newestLast: false
           flash: root.localFlash
           phaseSign: -1
-          faulted: false
+          idle: !root.localOnline || !root.localActive
+          faulted: !root.localOnline
           // Offline drops the lane to nothing rather than freezing the last
           // reading, which would be a lie that looks like data.
           levelAt: function(i) { return root.localOnline ? root.localLevel(i) : 0 }
@@ -2853,7 +2975,7 @@ BarWidget {
       // and a hammered one throws a column of them. GPU-side animations, so
       // this costs no property churn on the QML side.
       Repeater {
-        model: root.sparks ? 7 : 0
+        model: root.sparks && !root.flames ? 7 : 0
         delegate: Rectangle {
           id: spark
           required property int index

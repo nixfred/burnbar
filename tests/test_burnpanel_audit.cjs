@@ -1,0 +1,494 @@
+// Regression and Law 17 layout-budget suite for BurnPanel.qml, README.md, and
+// SECURITY.md. Extracts pure helpers from BurnPanel.qml into node:vm where
+// behaviour is tested, and checks the QML structure and exact pixel math for
+// 1-row and 2-row card layouts across 1600x1000 logical and 1920x1080 screens.
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+const repo = path.join(__dirname, "..");
+const qml = fs.readFileSync(path.join(repo, "BurnPanel.qml"), "utf8");
+const readme = fs.readFileSync(path.join(repo, "README.md"), "utf8");
+const security = fs.readFileSync(path.join(repo, "SECURITY.md"), "utf8");
+
+function extractFunction(src, name) {
+  const start = src.indexOf("function " + name + "(");
+  assert.ok(start >= 0, "expected function " + name + " in BurnPanel.qml");
+  let depth = 0;
+  const open = src.indexOf("{", start);
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error("unbalanced braces in " + name);
+}
+
+function extractBlock(src, anchor) {
+  const idx = src.indexOf(anchor);
+  assert.ok(idx >= 0, "expected anchor: " + anchor);
+  // If `{` sits on the same line after the anchor (e.g. `component Foo: Item {`),
+  // open there; otherwise walk back to the enclosing `{` (e.g. `id: foo`).
+  const nl = src.indexOf("\n", idx);
+  const sameLineOpen = src.indexOf("{", idx);
+  const open = (sameLineOpen >= 0 && (nl < 0 || sameLineOpen < nl))
+    ? sameLineOpen
+    : src.lastIndexOf("{", idx);
+  assert.ok(open >= 0, "expected opening brace for " + anchor);
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(open, i + 1);
+    }
+  }
+  throw new Error("unbalanced block at " + anchor);
+}
+
+// ── PNL-1 & PNL-2: Law 17 density, fitCheck, wrapping, and pixel height math ─
+
+test("PNL-1: localCard responds to panel.tight() across margins, spacing, tiles, traces, and resident list", () => {
+  const statTile = extractBlock(qml, "component StatTile:");
+  assert.match(statTile, /implicitHeight:\s*Style\.space\(panel\.cardsWrapped\s*\?\s*44\s*:\s*panel\.tight\(66,\s*56,\s*48\)\)/);
+  assert.match(statTile, /anchors\.margins:\s*Style\.space\(panel\.tight\(8,\s*6,\s*4\)\)/);
+
+  const trace = extractBlock(qml, "component Trace:");
+  assert.match(trace, /implicitHeight:\s*Style\.space\(panel\.tight\(26,\s*20,\s*16\)\)/);
+
+  assert.match(qml, /readonly property int maxRows:\s*panel\.tight\(6,\s*3,\s*2\)/);
+
+  const localBody = extractBlock(qml, "id: localBody");
+  assert.match(localBody, /anchors\.margins:\s*Style\.space\(panel\.tight\(13,\s*11,\s*10\)\)/);
+  assert.match(localBody, /spacing:\s*Style\.space\(panel\.cardsWrapped\s*\?\s*3\s*:\s*panel\.tight\(8,\s*6,\s*4\)\)/);
+  assert.match(localBody, /clip:\s*true/);
+  assert.match(localBody, /id:\s*residentScroll/);
+  assert.match(localBody, /flickableDirection:\s*Flickable\.VerticalFlick/);
+  assert.match(localBody, /boundsBehavior:\s*Flickable\.StopAtBounds/);
+});
+
+test("PNL-1: fitCheck clamps room to Style.space(960) and advances squeeze directly past density", () => {
+  const fitCheck = extractBlock(qml, "id: fitCheck");
+  assert.match(fitCheck, /Math\.min\(kpanel\.availableCardHeight - kpanel\.verticalContentInset,\s*Style\.space\(960\)\)/);
+  assert.match(fitCheck, /panel\.squeeze = Math\.min\(2,\s*panel\.density \+ 1\)/);
+  assert.match(fitCheck, /panel\.density >= 2/);
+
+  // Behavioral simulation of the exact fitCheck transition.
+  function runFitCheck({ availableCardHeight, verticalContentInset, contentHeight, squeeze = 0 }) {
+    const roomUnits = availableCardHeight > 0 ? (availableCardHeight - verticalContentInset) : 9999;
+    let density = Math.max(roomUnits >= 960 ? 0 : roomUnits >= 830 ? 1 : 2, squeeze);
+    if (density >= 2) return { squeeze, density, stepped: false };
+    const room = Math.min(availableCardHeight - verticalContentInset, 960);
+    if (room > 0 && contentHeight > room) {
+      squeeze = Math.min(2, density + 1);
+      density = Math.max(roomUnits >= 960 ? 0 : roomUnits >= 830 ? 1 : 2, squeeze);
+      return { squeeze, density, stepped: true };
+    }
+    return { squeeze, density, stepped: false };
+  }
+
+  // On a tall 1440p monitor (available 1300px), content at 1010px still exceeds
+  // the 960px kpanel cap and MUST trigger tightening in a single step.
+  const tall = runFitCheck({ availableCardHeight: 1360, verticalContentInset: 60, contentHeight: 1010 });
+  assert.equal(tall.stepped, true);
+  assert.equal(tall.squeeze, 1);
+  assert.equal(tall.density, 1);
+
+  // On a 1600x1000 screen starting at density=1 (squeeze=0), a single tick must
+  // jump squeeze directly to 2 (no wasted 0->1 no-op cycle).
+  const mid = runFitCheck({ availableCardHeight: 960, verticalContentInset: 60, contentHeight: 930 });
+  assert.equal(mid.stepped, true);
+  assert.equal(mid.squeeze, 2);
+  assert.equal(mid.density, 2);
+});
+
+test("PNL-2: cards wrap cleanly into a 2-row GridLayout with acyclic width bindings and responsive inner layouts", () => {
+  // targetColumns / panelWidth must NOT reference cardsWrapped or kpanel.contentWidth (no binding loop).
+  const panelWidthLine = qml.match(/readonly property int targetColumns:[^\n]*\n\s*readonly property int panelWidth:[^\n]*/);
+  assert.ok(panelWidthLine, "targetColumns and panelWidth found");
+  assert.ok(!/cardsWrapped|contentWidth/.test(panelWidthLine[0]), "panelWidth must not depend on cardsWrapped/contentWidth");
+
+  assert.match(qml, /readonly property bool cardsWrapped:\s*cardCount > 5[\s\S]*kpanel\.contentWidth \/ Math\.max\(1,\s*cardCount\) < Style\.space\(240\)/);
+  assert.match(qml, /readonly property int cardColumns:\s*cardsWrapped \? Math\.max\(1,\s*Math\.ceil\(cardCount \/ 2\)\) : Math\.max\(1,\s*cardCount\)/);
+  assert.match(qml, /readonly property int density:\s*cardsWrapped \? 2 :/);
+
+  // GridLayout for cards.
+  assert.match(qml, /GridLayout \{\s*id: cards[\s\S]*columns: panel\.cardColumns/);
+
+  // Responsive BY MODEL / BY CLIENT label width.
+  const responsiveMatches = qml.match(/Layout\.preferredWidth:\s*Math\.min\(Style\.space\(92\),\s*Math\.max\(Style\.space\(56\),\s*card\.width \* 0\.32\)\)/g) || [];
+  assert.equal(responsiveMatches.length, 2, "both BY MODEL and BY CLIENT should use responsive label width");
+
+  // standing headline Text has elide + Layout.minimumWidth: 0.
+  const standingBlock = extractBlock(qml, "id: standing");
+  assert.match(standingBlock, /elide:\s*Text\.ElideRight/);
+  assert.match(standingBlock, /Layout\.minimumWidth:\s*0/);
+
+  // localCard buttons have Layout.minimumWidth: 0 and clip: true.
+  const localCardBlock = extractBlock(qml, "id: localCard");
+  assert.match(localCardBlock, /Load & keep warm[\s\S]*Layout\.minimumWidth:\s*0/);
+  assert.match(localCardBlock, /text:\s*"Unload"[\s\S]*Layout\.minimumWidth:\s*0/);
+
+  // clip: true lives on body and localBody, NOT on outer SubCard / localCard (preserves CardGlow at z: -1).
+  const subCardOuter = qml.slice(qml.indexOf("component SubCard:"), qml.indexOf("id: body"));
+  assert.ok(!/\bclip:\s*true\b/.test(subCardOuter), "SubCard outer Rectangle must not clip CardGlow");
+  const localCardOuter = qml.slice(qml.indexOf("id: localCard"), qml.indexOf("id: localBody"));
+  assert.ok(!/\bclip:\s*true\b/.test(localCardOuter), "localCard outer Rectangle must not clip CardGlow");
+  const bodyBlock = extractBlock(qml, "id: body");
+  assert.match(bodyBlock, /\bclip:\s*true\b/);
+});
+
+test("Law 17 pixel-height budget: 1-row and 2-row worst-case panels fit inside 1600x1000 logical and 1920x1080 without clipping", () => {
+  // Parse the exact height parameters declared in BurnPanel.qml so any future
+  // drift in QML sizes fails this test automatically.
+  const tight = (d, a, b, c) => (d === 0 ? a : d === 1 ? b : c);
+
+  const burndownM = qml.match(/component Burndown:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.cardsWrapped \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
+  const burnBarsM = qml.match(/component BurnBars:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.cardsWrapped \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
+  const statTileM = qml.match(/component StatTile:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.cardsWrapped \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
+  const traceM = qml.match(/component Trace:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
+  const standingM = qml.match(/id: standing[\s\S]*?implicitHeight:\s*Style\.space\(panel\.cardsWrapped \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
+  const guideM = qml.match(/id: guideBar[\s\S]*?implicitHeight:\s*visible \? Style\.space\(panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\) : 0/);
+  const maxRowsM = qml.match(/readonly property int maxRows:\s*panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)/);
+  const windowsCapM = qml.match(/id: windowsScroll[\s\S]*?Style\.space\((\d+)\)/);
+  const modelsCapM = qml.match(/id: modelsScroll[\s\S]*?Style\.space\((\d+)\)/);
+  const residentCapM = qml.match(/id: residentScroll[\s\S]*?panel\.cardsWrapped \? (\d+) : panel\.maxRows \* (\d+)/);
+
+  assert.ok(burndownM && burnBarsM && statTileM && traceM && standingM && guideM && maxRowsM && windowsCapM && modelsCapM && residentCapM);
+
+  const num = (m, i) => Number(m[i]);
+
+  function chromeHeight(density) {
+    const contentSpacing = tight(density, 10, 7, 5);
+    const hero = 56;
+    const guide = tight(density, num(guideM, 1), num(guideM, 2), num(guideM, 3));
+    const sep = 2;
+    const footer = 16;
+    const about = density === 0 ? 16 : 0;
+    const gaps = (density === 0 ? 5 : 4) * contentSpacing;
+    return hero + guide + sep + footer + about + gaps;
+  }
+
+  function localCardHeight(density, wrapped) {
+    const marginY = 2 * tight(density, 13, 11, 10);
+    const sp = wrapped ? 3 : tight(density, 8, 6, 4);
+    const header = 28;
+    const tokensBlock = 18 + 5 + (wrapped ? 26 : 30) + 2 * sp;
+    const tileH = wrapped ? num(statTileM, 1) : tight(density, num(statTileM, 2), num(statTileM, 3), num(statTileM, 4));
+    const tileRows = wrapped ? 2 : 3;
+    const tileGap = tight(density, 6, 5, 4);
+    const tilesH = tileRows * tileH + (tileRows - 1) * tileGap;
+    const traceH = 14 + (density >= 2 ? 2 : 3) + tight(density, num(traceM, 1), num(traceM, 2), num(traceM, 3));
+    const tracesH = wrapped ? traceH : 2 * traceH + tight(density, 8, 6, 4);
+    const maxR = tight(density, num(maxRowsM, 1), num(maxRowsM, 2), num(maxRowsM, 3));
+    // Bounded resident list box (even with 12 loaded models, never exceeds cap).
+    const residentCap = wrapped ? num(residentCapM, 1) : maxR * num(residentCapM, 2);
+    const residentBlock = 18 + sp + residentCap;
+    const controlBlock = wrapped ? (18 + sp + 34) : (18 + sp + 44 + sp + 32);
+    const note = 15;
+    const topLevelGaps = 7 * sp;
+    return marginY + header + tokensBlock + tilesH + tracesH + residentBlock + controlBlock + note + topLevelGaps;
+  }
+
+  function worstSubCardHeight(density, wrapped, { hot5h = true, windows = 3 } = {}) {
+    const marginY = 2 * tight(density, 13, 11, 10);
+    const sp = wrapped ? 3 : tight(density, 8, 6, 4);
+    const header = 20;
+    const accountLine = wrapped ? 0 : 15 + sp;
+    const standing = wrapped ? num(standingM, 1) : tight(density, num(standingM, 2), num(standingM, 3), num(standingM, 4));
+    const shortWin = hot5h ? standing + sp : 0;
+    const hero = wrapped ? 28 : 34;
+
+    const bdH = wrapped ? num(burndownM, 1) : tight(density, num(burndownM, 2), num(burndownM, 3), num(burndownM, 4));
+    const burndownCol = 14 + 2 + bdH + 2 + (wrapped ? 28 : 32);
+    const winRaw = windows * 25 + Math.max(0, windows - 1) * (wrapped ? 3 : tight(density, 6, 4, 3));
+    const winBox = wrapped ? Math.min(winRaw, num(windowsCapM, 1)) : winRaw;
+    const windowsCol = winBox;
+    const budgetGrid = wrapped ? Math.max(burndownCol, windowsCol) : burndownCol + sp + windowsCol;
+
+    const bbH = wrapped ? num(burnBarsM, 1) : tight(density, num(burnBarsM, 2), num(burnBarsM, 3), num(burnBarsM, 4));
+    const burnCol = 14 + 2 + 26 + 2 + bbH;
+    const mixCol = 14 + 2 + (wrapped ? 6 : 8) + 2 + 14;
+    const burnGrid = wrapped ? Math.max(burnCol, mixCol) : burnCol + sp + mixCol;
+
+    const modelsBox = wrapped ? num(modelsCapM, 1) : 4 * 18 + 3 * tight(density, 4, 3, 2);
+    const modelsBlock = 14 + sp + modelsBox;
+    const footer = 14;
+    const topLevelGaps = 6 * sp;
+    return marginY + header + accountLine + standing + shortWin + hero + budgetGrid + burnGrid + modelsBlock + footer + topLevelGaps;
+  }
+
+  const USABLE_1600x1000 = 900; // 2560x1600 @ 1.6x = 1600x1000 logical minus bar & inset
+  const USABLE_1080P_CAP = 960; // Style.space(960) kpanel cap
+
+  // 1-row mode on 1600x1000 (density 1 & 2) with 12 loaded models in localCard.
+  assert.ok(
+    chromeHeight(1) + localCardHeight(1, false) <= USABLE_1600x1000,
+    "1-row localCard at density=1 must fit 1600x1000: got " + (chromeHeight(1) + localCardHeight(1, false))
+  );
+  assert.ok(
+    chromeHeight(2) + localCardHeight(2, false) <= USABLE_1600x1000,
+    "1-row localCard at density=2 must fit 1600x1000: got " + (chromeHeight(2) + localCardHeight(2, false))
+  );
+  assert.ok(
+    chromeHeight(2) + worstSubCardHeight(2, false) <= USABLE_1600x1000,
+    "1-row worst SubCard at density=2 must fit 1600x1000: got " + (chromeHeight(2) + worstSubCardHeight(2, false))
+  );
+
+  // 2-row mode (6-8 cards, density=2, wrapped=true): row1 (worst hot Claude) + rowSpacing(8) + row2 (localCard).
+  const row1 = worstSubCardHeight(2, true, { hot5h: true, windows: 4 });
+  const row2 = Math.max(worstSubCardHeight(2, true, { hot5h: false, windows: 2 }), localCardHeight(2, true));
+  const twoRowTotal = chromeHeight(2) + row1 + 8 + row2;
+  assert.ok(
+    twoRowTotal <= USABLE_1600x1000,
+    `2-row cockpit must fit 1600x1000 logical (<=${USABLE_1600x1000}px): chrome=${chromeHeight(2)}, row1=${row1}, row2=${row2}, total=${twoRowTotal}`
+  );
+  assert.ok(
+    twoRowTotal <= USABLE_1080P_CAP,
+    `2-row cockpit must fit Style.space(960) cap (<=${USABLE_1080P_CAP}px): total=${twoRowTotal}`
+  );
+});
+
+// ── PNL-3: card.primary null guard ──────────────────────────────────────────
+
+test("PNL-3: hero Counter and Caption guard card.primary before reading its fields", () => {
+  const heroBlock = extractBlock(qml, "id: heroRow");
+  assert.match(heroBlock, /\(card\.budgetHero && card\.primary\) \? Number\(card\.primary\.percent\) \* 100 : card\.total/);
+  assert.match(heroBlock, /\(card\.budgetHero && card\.primary\)[\s\S]*"of " \+ panel\.windowShort\(card\.primary\.label\) \+ " budget spent"/);
+});
+
+// ── PNL-7: viewOptions decoupled from panel.tick ────────────────────────────
+
+test("PNL-7: viewOptions() does not depend on panel.tick and SetupRow reads paceNote() per row", () => {
+  const viewFn = extractFunction(qml, "viewOptions");
+  assert.ok(!viewFn.includes("panel.tick"), "viewOptions() must not read panel.tick");
+  assert.ok(!viewFn.includes("paceNote("), "viewOptions() must not call paceNote()");
+
+  const paceFn = extractFunction(qml, "paceNote");
+  assert.match(paceFn, /void panel\.tick/);
+
+  const setupCol = extractBlock(qml, "model: panel.viewOptions()");
+  assert.match(setupCol, /modelData\.id === "" \|\| modelData\.id === "local" \? "" : panel\.paceNote\(modelData\.id\)/);
+});
+
+// ── PNL-8: paceText threshold matches 1.05 ──────────────────────────────────
+
+test("PNL-8: paceText() uses r > 1.05 matching paceVerdict()", () => {
+  const ctx = {
+    panel: { tick: 0, dim: "#888", foreground: "#fff", widget: { gaugeColor: () => "#0f0" } },
+    Commons: { Color: { urgent: "#f00" } },
+    Qt: { lighter: c => c, formatDateTime: () => "Thu 5:00 PM", formatTime: () => "5:00 PM" },
+  };
+  vm.createContext(ctx);
+  for (const fn of ["paceVerdict", "paceText", "spanText", "dayClockText", "clockText"]) {
+    vm.runInContext(extractFunction(qml, fn), ctx);
+  }
+
+  for (const ratio of [0.85, 1.0, 1.02, 1.05]) {
+    const lim = { pace: { ratio, allowancePerHour: 0.01, ratePerHour: 0 } };
+    const text = ctx.paceText(lim, false);
+    const verdict = ctx.paceVerdict(lim, false);
+    assert.equal(text.urgent, false, `ratio ${ratio} should not be urgent`);
+    assert.match(text.text, /you can spend/, `ratio ${ratio} should encourage spending evenly`);
+    assert.notEqual(verdict.word, "OVER");
+    assert.notEqual(verdict.word, "WAY OVER");
+  }
+
+  for (const ratio of [1.06, 1.4, 1.8]) {
+    const lim = { pace: { ratio, allowancePerHour: 0.01, ratePerHour: 0 } };
+    const text = ctx.paceText(lim, false);
+    const verdict = ctx.paceVerdict(lim, false);
+    assert.equal(text.urgent, true, `ratio ${ratio} must be urgent`);
+    assert.match(text.text, /slow to/, `ratio ${ratio} must advise slowing down`);
+    assert.ok(verdict.word === "OVER" || verdict.word === "WAY OVER");
+  }
+});
+
+// ── PNL-9: All 5 HEX card fixes ─────────────────────────────────────────────
+
+test("PNL-9: HEX card fixes (plugin settings text, no duplicate footer, warmMode fallback, pinned WARM NOW, BY CLIENT & no-burn gates)", () => {
+  const hexStateFn = extractFunction(qml, "hexState");
+  assert.match(hexStateFn, /set Shared Ollama box URL in plugin settings to see the box/);
+  assert.ok(!hexStateFn.includes("in SETUP"), "hexState must not point to SETUP");
+
+  // warmMode requires non-empty WarmMs so ledger-only/offline hex falls back to ByModel.
+  assert.match(qml, /readonly property bool warmMode:\s*agent === "hex" && !panel\.hexAllOn && Object\.keys\(panel\.sv\("hex", "WarmMs", \(\{\}\)\)\)\.length > 0/);
+
+  // WARM NOW checks pinned threshold (> 315360000000 ms) and guards exp > 0.
+  assert.match(qml, /exp - Date\.now\(\) > 315360000000 \? "pinned" : panel\.untilText\(new Date\(exp\)\.toISOString\(\)\)/);
+
+  // BY CLIENT header gates on non-empty byClient.
+  assert.match(qml, /visible:\s*card\.hexAll && Object\.keys\(panel\.hexAllTable\("byClient"\)\)\.length > 0[\s\S]*BY CLIENT/);
+
+  // "no burn in the last ..." hidden when hex box is configured.
+  assert.match(qml, /visible:\s*!card\.active && !\(card\.agent === "hex" && panel\.svc && panel\.svc\.hexBoxConfigured\)/);
+
+  // Card footer must not echo panel.hexState() verbatim (already shown in headline subtitle).
+  const footerStart = qml.indexOf('return panel.sv("hex", "Turns", 0) + " requests from this machine');
+  assert.ok(footerStart > 0, "hex footer uses distinct local request summary instead of repeating hexState()");
+});
+
+// ── PNL-11: local model control watchdog & state ────────────────────────────
+
+test("PNL-11: local model control watchdogs preserve timeout message, release busy with SIGKILL fallback, clear stale errors, refresh on showLocal, and pass --", () => {
+  assert.match(qml, /onShowLocalChanged:\s*if \(showLocal && opened\) refreshLocalModels\(\)/);
+  assert.match(qml, /actionProc\.command = \["python3", svc\.localControlPath, "--url", svc\.ollamaUrl, "--host", svc\.localHost, "--", action, selectedModel\]/);
+
+  const listProc = extractBlock(qml, "id: listProc");
+  assert.match(listProc, /property bool timedOut:\s*false/);
+  const listWd = extractBlock(qml, "id: listWatchdog");
+  assert.match(listWd, /listProc\.timedOut = true/);
+
+  const actionProc = extractBlock(qml, "id: actionProc");
+  assert.match(actionProc, /property bool timedOut:\s*false/);
+  assert.match(actionProc, /if \(!actionProc\.timedOut\) panel\.localNote = "Ollama action failed"/);
+  const actionWd = extractBlock(qml, "id: actionWatchdog");
+  assert.match(actionWd, /actionProc\.timedOut = true/);
+  assert.match(actionWd, /panel\.localBusy = false/);
+  assert.match(actionWd, /actionKillTimer\.restart\(\)/);
+  const actionKill = extractBlock(qml, "id: actionKillTimer");
+  assert.match(actionKill, /interval:\s*3000/);
+  assert.match(actionKill, /actionProc\.signal\(9\)/);
+
+  // Execute parseLocalModels in node:vm to verify stale list-error clearing & timedOut preservation.
+  const ctx = {
+    panel: {
+      localOptions: [],
+      localNote: "Model list timed out",
+      selectedModel: "",
+      plainText: s => String(s || ""),
+    },
+    listProc: { timedOut: false },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(extractFunction(qml, "parseLocalModels"), ctx);
+
+  // Successful parse clears stale list-error message.
+  ctx.parseLocalModels(JSON.stringify({ models: [{ name: "qwen3:8b", loaded: true, size: 5e9 }] }));
+  assert.equal(ctx.panel.localNote, "");
+  assert.equal(ctx.panel.selectedModel, "qwen3:8b");
+
+  // Successful parse preserves a non-list action message (e.g. from settleTimer after load).
+  ctx.panel.localNote = "qwen3:8b loaded";
+  ctx.parseLocalModels(JSON.stringify({ models: [{ name: "qwen3:8b", loaded: true, size: 5e9 }] }));
+  assert.equal(ctx.panel.localNote, "qwen3:8b loaded");
+
+  // When listWatchdog timed out, empty stdout must NOT overwrite timeout message.
+  ctx.listProc.timedOut = true;
+  ctx.panel.localNote = "Model list timed out";
+  ctx.parseLocalModels("");
+  assert.equal(ctx.panel.localNote, "Model list timed out");
+
+  // When not timed out, malformed stdout reports read failure.
+  ctx.listProc.timedOut = false;
+  ctx.parseLocalModels("not json");
+  assert.equal(ctx.panel.localNote, "Could not read installed models");
+});
+
+// ── PNL-12: SECURITY.md & README.md accuracy and public repo hygiene ────────
+
+test("PNL-12: SECURITY.md and README.md accurately disclose current architecture and remain public-repo clean", () => {
+  // SECURITY.md disclosures
+  for (const needle of [
+    "antigravity-cli",
+    "agy.json",
+    "Grok Bot/sand-client-persistence",
+    "hexUrl",
+    "/_meter/usage",
+    "kimi-usage.json",
+    "kimi-plan.tried",
+    "kimi-usage.tried",
+    "limit-samples.jsonl",
+    "pace-ack.json",
+    "hex-probe.json",
+    "hex-samples.jsonl",
+    "75 seconds",
+  ]) {
+    assert.ok(security.includes(needle), "SECURITY.md must disclose " + needle);
+  }
+  assert.ok(!security.includes("4. Nothing else."), "SECURITY.md must not contain false 'Nothing else' claim");
+  assert.ok(!security.includes("takes no input from the network"), "SECURITY.md must not claim burnbar-collect takes no network input");
+
+  // README.md disclosures
+  for (const needle of ["Antigravity", "Zcode", "hexUrl", "maxPerLane", "themeColors", "75-second watchdog"]) {
+    assert.ok(readme.includes(needle), "README.md must document " + needle);
+  }
+  assert.match(readme, /\|\s*`width`\s*\|\s*150\s*\|/);
+  assert.match(readme, /\|\s*`stretch`\s*\|\s*false\s*\|/);
+  assert.ok(!readme.includes("LOCAL tile"), "README.md must remove obsolete 1.x 'LOCAL tile' copy");
+  assert.ok(!readme.includes("Claude-by-model"), "README.md must remove obsolete 1.x 'Claude-by-model' copy");
+
+  // Public repo hygiene: no private hostnames or personal emails.
+  for (const [name, text] of [["README.md", readme], ["SECURITY.md", security], ["BurnPanel.qml", qml]]) {
+    assert.ok(!/\b(gus|vic|whi|fnix)\b/i.test(text), name + " must not mention private hostnames");
+    assert.ok(!/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(text), name + " must not contain email addresses");
+  }
+});
+
+// ── PNL-13, PNL-14/SVC-13, SVC-14, PNL-15/SVC-15 ───────────────────────────
+
+test("PNL-13: BURNDOWN header visibility tracks card.pace !== null", () => {
+  const burndownCol = extractBlock(qml, "id: burndownCol");
+  assert.match(burndownCol, /RowLayout \{\s*Layout\.fillWidth:\s*true\s*visible:\s*card\.pace !== null[\s\S]*BURNDOWN/);
+});
+
+test("PNL-14 / SVC-13: Connections handles Kimi and Zcode pulses alongside Claude, Codex, Grok, and Agy", () => {
+  const conn = extractBlock(qml, "target: panel.svc");
+  for (const handler of [
+    "onClaudePulseChanged",
+    "onCodexPulseChanged",
+    "onGrokPulseChanged",
+    "onKimiPulseChanged",
+    "onZcodePulseChanged",
+    "onAgyPulseChanged",
+  ]) {
+    assert.match(conn, new RegExp("function " + handler + "\\(\\)\\s*\\{\\s*if \\(panel\\.opened\\) chartImpact\\.restart\\(\\)\\s*\\}"));
+  }
+});
+
+test("SVC-14: limitNote() excludes Kimi from omarchy-agent-usage-update unavailable warning", () => {
+  const now = 1_800_000_000_000;
+  const ctx = {
+    panel: { tick: 0 },
+    svc: {
+      limitsRefreshUnavailable: true,
+      limitsStale: (updatedAt, live) => live && (now - updatedAt > 900_000),
+      limitsSnapshotAged: () => false,
+    },
+    Qt: { formatDateTime: () => "Thu 5:00 PM" },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(extractFunction(qml, "limitNote"), ctx);
+
+  // Kimi is refreshed via direct HTTPS in burnbar-collect, never omarchy-agent-usage-update.
+  const kimiFresh = ctx.limitNote(now - 60_000, "", "", true, true, "kimi");
+  assert.equal(kimiFresh.text, "");
+  assert.equal(kimiFresh.urgent, false);
+
+  const kimiStale = ctx.limitNote(now - 3_600_000, "", "", true, true, "kimi");
+  assert.ok(!kimiStale.text.includes("omarchy-agent-usage-update"), "Kimi must never show omarchy-agent-usage-update error");
+
+  // Claude, Codex, and Agy DO depend on omarchy-agent-usage-update.
+  for (const agent of ["claude", "codex", "agy"]) {
+    const note = ctx.limitNote(now - 60_000, "", "", true, false, agent);
+    assert.ok(note.text.includes("omarchy-agent-usage-update not found, cannot refresh"), agent + " should show updater warning");
+  }
+});
+
+test("PNL-15 / SVC-15: decodeURIComponent manifest path, free VRAM clamp, tight(26, 22, 20), Commons.Color qualification, card.account preserved", () => {
+  assert.match(qml, /path:\s*decodeURIComponent\(String\(Qt\.resolvedUrl\("manifest\.json"\)\)\.replace\(\/\^file:\\\/\\\/\/,\s*""\)\)/);
+  assert.match(qml, /panel\.gb\(Math\.max\(0,\s*panel\.svc\.localVramTotalMb - panel\.svc\.localVramUsedMb\)\)/);
+  assert.match(qml, /implicitHeight:\s*visible \? body\.implicitHeight \+ Style\.space\(panel\.tight\(26,\s*22,\s*20\)\) : 0/);
+  assert.match(qml, /implicitHeight:\s*visible \? localBody\.implicitHeight \+ Style\.space\(panel\.tight\(26,\s*22,\s*20\)\) : 0/);
+  assert.ok(qml.includes("card.account"), "card.account binding must be preserved");
+
+  // Qt 6.12: every Color.* reference must be qualified as Commons.Color.*.
+  for (const [idx, line] of qml.split("\n").entries()) {
+    const code = line.replace(/\/\/.*/, "");
+    assert.ok(!/(?<![A-Za-z0-9_.])Color\./.test(code), `unqualified Color. at BurnPanel.qml:${idx + 1}`);
+  }
+});

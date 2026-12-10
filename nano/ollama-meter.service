@@ -8,13 +8,23 @@ Wants=ollama.service
 ExecStart=/usr/bin/python3 /usr/local/lib/burnbar/ollama-meter.py
 Environment=METER_LISTEN=0.0.0.0:11434
 Environment=METER_UPSTREAM=127.0.0.1:11435
+Environment=METER_USAGE_FILE=/var/lib/ollama-meter/usage.jsonl
+Environment=METER_KEEP_HOURS=48
 Environment=PYTHONUNBUFFERED=1
+StateDirectory=ollama-meter
 Restart=always
 RestartSec=1
 DynamicUser=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+LockPersonality=yes
 NoNewPrivileges=yes
 
 [Install]

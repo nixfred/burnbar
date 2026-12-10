@@ -13,7 +13,7 @@ function bindings(source, ctx) {
 function layout(mask, width, local, gauges) {
   const root = { showLocal: local, showGauges: gauges };
   agents.forEach((a, i) => root['show' + a] = Boolean(mask & (1 << i)));
-  for (const name of ['cloudAgents', 'grokExtra', 'grokAsRight', 'grokAsLeft', 'kimiExtra', 'zcodeExtra', 'agyExtra']) {
+  for (const name of ['cloudAgents', 'grokExtra', 'grokAsRight', 'kimiExtra', 'zcodeExtra', 'agyExtra']) {
     const expr = qml.match(new RegExp('readonly property (?:int|bool) ' + name + ': ([^\\n]+)'))[1];
     root[name] = vm.runInNewContext(expr, root);
   }

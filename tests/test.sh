@@ -11,10 +11,22 @@ cd "$repo_dir"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok()   { echo "  ok  $*"; }
+run_quiet() {
+  local label="$1"; shift
+  local out
+  if ! out=$("$@" 2>&1); then
+    printf '%s\n' "$out" >&2
+    fail "$label"
+  fi
+}
 
 echo "== manifest =="
-omarchy plugin validate "$repo_dir"
-ok "omarchy plugin validate"
+if command -v omarchy >/dev/null; then
+  omarchy plugin validate "$repo_dir"
+  ok "omarchy plugin validate"
+else
+  echo "  skip omarchy plugin validate (omarchy CLI not installed)"
+fi
 
 jq -e '
   .schemaVersion == 1 and
@@ -84,46 +96,48 @@ ok "no unqualified reference to a name that is both an id and a property"
 
 # The theme palette parser and the hue transfer, against synthetic input.
 command -v node >/dev/null && {
-  node tests/test_theme_palette.cjs >/dev/null 2>&1 || fail "theme palette tests"
-node tests/test_lane_cap.cjs >/dev/null 2>&1 \
-  || fail "lane cap tests"
-ok "the strip's ceiling is one physical allowance per visible lane, floor wins"
-node tests/test_lane_allocation.cjs >/dev/null 2>&1 \
-  || fail "lane allocation tests"
-ok "all visible cloud-lane subsets fit the strip"
-node tests/test_guidance.cjs >/dev/null 2>&1 \
-  || fail "guidance tests"
-ok "guidance: banked only when ahead, a way back when behind, a pick only with a choice, never local"
-node tests/test_esc_guard.cjs >/dev/null 2>&1 \
-  || fail "Esc guard tests"
-ok "Esc: the panel is Exclusive while open, nothing re-primes, and the close waits for the release"
-node tests/test_session_heat.cjs >/dev/null 2>&1 \
-  || fail "5-hour window tests"
-ok "5-hour window: hot only when it bites, and the chip says 5-HOUR"
-node tests/test_pace_flames.cjs >/dev/null 2>&1 \
-  || fail "pace flame tests"
-ok "pace flames: a margin that closes at the reset, one flame per state, hot to cold"
+  run_quiet "theme palette tests" node tests/test_theme_palette.cjs
   ok "theme palette parses, hues are in range, every lane has a fallback key"
+  run_quiet "lane cap tests" node tests/test_lane_cap.cjs
+  ok "the strip's ceiling is one physical allowance per visible lane, floor wins"
+  run_quiet "lane allocation tests" node tests/test_lane_allocation.cjs
+  ok "all visible cloud-lane subsets fit the strip"
+  run_quiet "guidance tests" node tests/test_guidance.cjs
+  ok "guidance: banked only when ahead, a way back when behind, a pick only with a choice, never local"
+  run_quiet "Esc guard tests" node tests/test_esc_guard.cjs
+  ok "Esc: the panel is Exclusive while open, nothing re-primes, and the close waits for the release"
+  run_quiet "5-hour window tests" node tests/test_session_heat.cjs
+  ok "5-hour window: hot only when it bites, and the chip says 5-HOUR"
+  run_quiet "pace flame tests" node tests/test_pace_flames.cjs
+  ok "pace flames: a margin that closes at the reset, one flame per state, hot to cold"
+  run_quiet "service contract tests" node tests/test_service_contracts.cjs
+  ok "service contracts: manifest defaults, URL merge, limits refresh quoting, watchdogs"
+  run_quiet "barwidget audit tests" node tests/test_barwidget_audit.cjs
+  ok "barwidget audit: stretch regions, worstPace ranking, flames idle timers, lane focus"
+  run_quiet "burnpanel audit tests" node tests/test_burnpanel_audit.cjs
+  ok "burnpanel audit: Law 17 density/wrapping, null guards, HEX card, Esc auto-repeat"
 }
 
-python3 -m unittest discover -s tests -p 'test_zcode.py' -q \
-  || fail "Zcode identity and retention"
+run_quiet "Zcode identity and retention" python3 -m unittest discover -s tests -p 'test_zcode.py' -q
 ok "Zcode identity, warm cache, local-only roots and retention"
 
-python3 -m unittest discover -s tests -p 'test_agy.py' -q \
-  || fail "Antigravity (agy) transcript, quota, tier and account"
+run_quiet "Antigravity (agy) transcript, quota, tier and account" python3 -m unittest discover -s tests -p 'test_agy.py' -q
 ok "Antigravity (agy) transcripts, limits, tier and account"
 
-python3 -m unittest discover -s tests -p 'test_hex.py' -q \
-  || fail "hex shared-box accounting"
+run_quiet "hex shared-box accounting" python3 -m unittest discover -s tests -p 'test_hex.py' -q
 ok "hex: ledger lines count once, the probe is cached, an unreachable box degrades"
 grep -q 'sameBoxAsHex' Service.qml && grep -q 'sameBoxAsHex' BarWidget.qml \
   || fail "hex/local duplicate-box guard missing from QML"
 ok "pointing ollamaUrl and hexUrl at the same box merges into one HEX card"
 
-python3 -m unittest discover -s tests -p 'test_meter_usage.py' -q 2>/dev/null \
-  || fail "ollama-meter usage endpoint"
+run_quiet "ollama-meter usage endpoint" python3 -m unittest discover -s tests -p 'test_meter_usage.py' -q
 ok "ollama-meter: every client counted, endpoint never forwarded, records survive a restart"
+
+run_quiet "collector audit regression tests" python3 -m unittest discover -s tests -p 'test_collector_audit.py' -q
+ok "collector audit: early lock, zero-time resets, Kimi hardening, journal cursors, pace jitter"
+
+run_quiet "local telemetry and meter audit tests" python3 -m unittest discover -s tests -p 'test_local_meter_audit.py' -q
+ok "local & meter audit: ssh sh -s, /proc UTF-8, HTTP/1.1 framing, rotation lock, install hardening"
 
 # --help is a question, not a run: it must describe the flags and exit without
 # creating a state directory or touching history.json.
@@ -287,6 +301,9 @@ echo "$offline" | jq -e '.online == false and .load == 0' >/dev/null \
 ok "local probe degrades to offline JSON"
 
 echo "== collector against a fixture =="
+unset KIMI_API_KEY KIMI_BASE_URL AGY_DIR GROK_BOT_STORE \
+  BURNBAR_LOCAL_HOST BURNBAR_METER_UNIT BURNBAR_NO_LOCAL \
+  BURNBAR_HEX_URL BURNBAR_LOCAL_LEDGER BURNBAR_EXTRA_HOMES
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 export XDG_STATE_HOME="$tmp/state"
@@ -583,8 +600,8 @@ t0=$(( pinned - 600 ))
 cat > "$j" <<EOF
 $t0.000000 nano python3[9143]: ollama-meter listening on 0.0.0.0:11434, upstream 127.0.0.1:11435
 $(( t0 + 1 )).804220 nano python3[9143]: meter ts=$(( t0 + 1 ))803 path=/api/generate model=llama3.2:3b status=200 prompt=33 eval=53 ms=2744 client=100.64.0.2
-$(( t0 + 2 )).175497 nano python3[9143]: meter ts=$(( t0 + 2 ))175 path=/api/chat model=llama3.2:3b status=200 prompt=31 eval=3 ms=352 client=10.0.0.147
-$(( t0 + 8 )).080384 nano python3[9143]: meter ts=$(( t0 + 8 ))080 path=/api/embed model=nomic-embed-text status=200 prompt=4 eval=-1 ms=5028 client=10.0.0.147
+$(( t0 + 2 )).175497 nano python3[9143]: meter ts=$(( t0 + 2 ))175 path=/api/chat model=llama3.2:3b status=200 prompt=31 eval=3 ms=352 client=100.64.0.3
+$(( t0 + 8 )).080384 nano python3[9143]: meter ts=$(( t0 + 8 ))080 path=/api/embed model=nomic-embed-text status=200 prompt=4 eval=-1 ms=5028 client=100.64.0.3
 $(( t0 + 40 )).358225 nano python3[9143]: meter ts=$(( t0 + 40 ))358 path=/api/generate model=qwen2.5:3b status=500 prompt=-1 eval=-1 ms=30259 client=100.64.0.2
 $(( t0 + 41 )).000000 nano python3[9143]: meter ts=$(( t0 + 41 ))000 path=/api/generate model=qwen2.5:3b status=200 prompt=-1 eval=-1 ms=10 client=100.64.0.2
 EOF

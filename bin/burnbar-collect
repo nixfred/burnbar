@@ -54,10 +54,12 @@ by-model) is computed over the exact trailing window from the timestamped
 points, so "last 6h" means the last 360 minutes and "1 HOUR" means 60.
 """
 
+import base64
 import datetime
 import fcntl
-import base64
+import http.client
 import json
+import math
 import os
 import re
 import shlex
@@ -189,6 +191,26 @@ try:
 except (KeyError, ValueError):
     now_ms = int(time.time() * 1000)
 
+# The state directory is the one thing that has to work. This runs as a widget
+# subprocess, where a traceback in the journal says less than one clear line.
+# Acquire the lock before reading caches, scanning transcripts, or making any
+# ssh/HTTP probes so two collectors sharing this state dir never race.
+try:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    # Append mode avoids truncating the lock file before the lock is held.
+    # Keep _lock_fh referenced at module scope until process exit.
+    _lock_fh = open(LOCK_FILE, "a")
+except OSError as e:
+    sys.exit("burnbar-collect: cannot use %s: %s" % (OUT_DIR, e.strerror or e))
+try:
+    fcntl.flock(_lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    _lock_fh.close()
+    sys.exit(0)
+except OSError as e:
+    _lock_fh.close()
+    sys.exit("burnbar-collect: cannot lock %s: %s" % (LOCK_FILE, e.strerror or e))
+
 # Anchor the strip to the bucket grid so cells march instead of jittering. The
 # grid holds BUCKETS-1 whole buckets plus the partial newest one, so it covers
 # a little less than the window, which is why the headline numbers below use
@@ -209,7 +231,7 @@ buckets = [{"t": grid_start + i * BUCKET_MS, "claude": 0, "codex": 0, "grok": 0,
 def bucket_for(ts):
     if ts < grid_start or ts > latest_ok:
         return None
-    idx = (ts - grid_start) // BUCKET_MS
+    idx = min(BUCKETS - 1, (ts - grid_start) // BUCKET_MS)
     return buckets[idx] if 0 <= idx < BUCKETS else None
 
 
@@ -244,6 +266,23 @@ def count(value):
     if value < 0 or value > MAX_TOKENS:
         return None
     return value
+
+
+def write_atomic(target, text):
+    """Unique temp file in the target's directory, then rename: a second
+    collector sharing this state dir can never publish half of ours or
+    trip over a shared temp name."""
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix="." + target.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ── incremental scan cache ───────────────────────────────────────────────────
@@ -343,7 +382,7 @@ def _scan(path, extract, use_cache):
     try:
         with path.open("rb") as fh:
             fh.seek(start)
-            data = fh.read()
+            data = fh.read(max(0, st.st_size - start))
     except OSError:
         return []
 
@@ -469,7 +508,7 @@ def codex_extract(line, state):
                 # A counter that went backwards is a session reset: fall through
                 # and take this event's own usage as the delta.
         if split is None:
-            split = last
+            split = last if last is not None else total
         if split is None or sum(split) == 0:
             return None
         return [ts, split[0] + split[1] + split[2], "", "codex", split]
@@ -580,7 +619,7 @@ def agy_extract(line, state):
     thoughts_token_count. Model selection lines update state["model"] so later
     steps without a model field still attribute cleanly.
     """
-    if not any(k in line for k in ("_tokens", "token_count", "Model Selection", '"model"')):
+    if not any(k in line for k in ("_tokens", "token_count", "Model Selection", '"model')):
         return None
     try:
         d = json.loads(line)
@@ -594,7 +633,7 @@ def agy_extract(line, state):
                 if mk:
                     model = mk
                     break
-        if not model:
+        if not model and d.get("source") != "MODEL":
             content = d.get("content")
             if isinstance(content, str) and "Model Selection" in content:
                 m = RE_AGY_MODEL_SEL.search(content)
@@ -814,13 +853,13 @@ def grok_points_from_updates(path):
         if not pid:
             continue
         ts = meta.get("turnStartMs")
-        if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        if not (isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts) and ts > 0):
             ts = meta.get("agentTimestampMs")
-        if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        if not (isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts) and ts > 0):
             ts = d.get("timestamp")
-            if isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts < 10**12:
+            if isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts) and 0 < ts < 10**12:
                 ts = ts * 1000
-        if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        if not (isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts) and ts > 0):
             continue
         ts = int(ts)
         held = by.get(pid)
@@ -1385,7 +1424,8 @@ def journal_lines(cursor, unit=None, match=None):
     unit = unit or METER_UNIT
     match = match or JOURNAL_MATCH
     base = ["journalctl", "-u", unit, "-o", "short-unix", "--no-pager", "--show-cursor"]
-    base += ["--after-cursor", cursor] if cursor else ["--since", "@%d" % (scan_floor // 1000)]
+    cold_since = max(0, min(scan_floor, now_ms - PRUNE_MS))
+    base += ["--after-cursor", cursor] if cursor else ["--since", "@%d" % (cold_since // 1000)]
     for cmd in (base + ["-g", match], base):
         try:
             run = subprocess.run(ssh_command(cmd), capture_output=True, text=True, timeout=20)
@@ -1480,7 +1520,7 @@ def unit_missing(unit):
     probe itself fails we cannot tell, and guessing 'missing' would blame the
     wrong thing."""
     try:
-        probe = subprocess.run(ssh_command(["systemctl", "show", "-p", "LoadState", "--value", unit]),
+        probe = subprocess.run(ssh_command(["systemctl", "show", "-p", "LoadState", "--value", "--", unit]),
                                capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return False
@@ -1513,10 +1553,22 @@ local_source = (jhit or {}).get("source") or "meter"
 cursor = jhit["cursor"] if jhit else ""
 state = dict(jhit["state"]) if jhit else {}
 kept = list(jhit["points"]) if jhit else []
+cached_since = jhit.get("since") if jhit else None
+if not (isinstance(cached_since, int) and not isinstance(cached_since, bool)):
+    cached_since = None
+# A file override always reads the whole file regardless of any cached cursor.
+if os.environ.get("BURNBAR_METER_JOURNAL") is not None:
+    cursor = ""
+# Widening --window past what the cache originally scanned (or a cache entry
+# without "since") forces a cold full re-read so older local tokens inside the
+# widened window are not permanently missed.
+elif cursor and (cached_since is None or scan_floor < cached_since):
+    cursor = ""
 if NO_LOCAL:
     lines, new_cursor, err = [], "", "no discrete GPU"
     local_available = False
     local_reason = "no discrete GPU"
+    state, kept = {}, []
 else:
     # Go back to the journal the kept points actually came from. The fallback
     # to Ollama's own unit below only fires on a cold read, so once it had
@@ -1543,8 +1595,7 @@ else:
             olines, ocursor, oerr = journal_lines("", OLLAMA_UNIT, OLLAMA_MATCH)
             if not oerr and olines:
                 local_source, lines, new_cursor, err = "ollama", olines, ocursor, ""
-                if jhit and (jhit.get("source") or "meter") != "ollama":
-                    state, kept = {}, []      # the other shape's leftovers
+                state, kept = {}, []
             elif unit_missing(OLLAMA_UNIT):
                 local_available = False
                 local_reason = "%s runs neither %s nor %s" % (METER_HOST, METER_UNIT, OLLAMA_UNIT)
@@ -1552,6 +1603,11 @@ else:
                 local_available = False
                 local_reason = "%s has no %s unit and %s has logged no requests" % (
                     METER_HOST, METER_UNIT, OLLAMA_UNIT)
+# Any successful full read (not --after-cursor: cold read, widened window,
+# file override, or cursorless journalctl) replaces cached points and parser
+# state rather than appending to them, so tokens are never doubled across runs.
+if not err and not cursor:
+    kept, state = [], {}
 # Guarded like every transcript scan: the parsers trust the SHAPE of the cached
 # state, and a cache whose nested maps were corrupted raised here, outside any
 # try, and took the whole run (every cloud lane included) down with it.
@@ -1613,11 +1669,15 @@ for pt in scan(LOCAL_LEDGER, ledger_extract):
                 hex_speed[1] += pt[5]
     except Exception:
         continue
-if not err:
-    next_cache[JOURNAL_KEY] = {"journal": True, "cursor": new_cursor or cursor,
-                               "source": local_source, "state": state, "points": local_points}
-elif jhit:
-    next_cache[JOURNAL_KEY] = jhit
+if not NO_LOCAL:
+    if not err:
+        since_floor = (max(0, min(scan_floor, now_ms - PRUNE_MS)) if not cursor
+                       else max(cached_since, now_ms - PRUNE_MS))
+        next_cache[JOURNAL_KEY] = {"journal": True, "cursor": new_cursor or cursor,
+                                   "since": since_floor,
+                                   "source": local_source, "state": state, "points": local_points}
+    elif jhit:
+        next_cache[JOURNAL_KEY] = jhit
 
 
 # ── limits, straight off the records omarchy-agent-usage-update maintains ────
@@ -1640,9 +1700,10 @@ def parse_iso_ms(raw):
     if not raw:
         return 0
     try:
-        return int(datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp() * 1000)
-    except ValueError:
+        ms = int(datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp() * 1000)
+    except (ValueError, OverflowError, OSError):
         return 0
+    return ms if ms > 0 else 0
 
 
 def norm_percent(value):
@@ -1729,19 +1790,22 @@ def window_ms_for(label, resets_ms, prev_resets_ms):
     if "month" in text:
         # A month is not 30 days everywhere: step back one calendar month from
         # the reset so a February window is February long.
-        if resets_ms:
-            end = datetime.datetime.fromtimestamp(resets_ms / 1000, datetime.timezone.utc)
-            y, mo = (end.year, end.month - 1) if end.month > 1 else (end.year - 1, 12)
-            day = end.day
-            while day > 28:
-                try:
+        if isinstance(resets_ms, (int, float)) and not isinstance(resets_ms, bool) and resets_ms > 0:
+            try:
+                end = datetime.datetime.fromtimestamp(resets_ms / 1000, datetime.timezone.utc)
+                y, mo = (end.year, end.month - 1) if end.month > 1 else (end.year - 1, 12)
+                day = end.day
+                while day > 28:
+                    try:
+                        start = end.replace(year=y, month=mo, day=day)
+                        break
+                    except ValueError:
+                        day -= 1
+                else:
                     start = end.replace(year=y, month=mo, day=day)
-                    break
-                except ValueError:
-                    day -= 1
-            else:
-                start = end.replace(year=y, month=mo, day=day)
-            return max(86400_000, int((end - start).total_seconds() * 1000))
+                return max(86400_000, int((end - start).total_seconds() * 1000))
+            except (ValueError, OverflowError, OSError):
+                return 30 * 86400_000
         return 30 * 86400_000
     if "session" in text:
         return 5 * 3600_000
@@ -1764,11 +1828,12 @@ def thin_samples(points):
     file written by the old six-decimal mismatch (one line per tick) shrinks to
     what it should have been, and a healthy file is left exactly as it is.
     `points` is sorted oldest first."""
+    slack = globals().get("GIFT_ID_SLACK_MS", 2 * 60_000)
     kept = []
     for p in points:
         if kept:
             q = kept[-1]
-            if p[2] == q[2] and abs(p[1] - q[1]) <= 1e-9 and p[0] - q[0] < SAMPLE_MIN_GAP_MS:
+            if abs(p[2] - q[2]) <= slack and abs(p[1] - q[1]) <= 1e-9 and p[0] - q[0] < SAMPLE_MIN_GAP_MS:
                 continue
         kept.append(p)
     return kept
@@ -1835,6 +1900,11 @@ def save_samples():
             lines.append(json.dumps({"ts": ts, "key": key, "pct": round(pct, 6), "resets": resets}))
     lines.extend(PACE["next"])
     if not lines:
+        if SAMPLES_DIRTY and SAMPLES_FILE.exists():
+            try:
+                write_atomic(SAMPLES_FILE, "")
+            except Exception:
+                pass
         return
     try:
         write_atomic(SAMPLES_FILE, "\n".join(lines) + "\n")
@@ -1879,12 +1949,14 @@ def local_midnight_ms():
 
 
 def window_id(resets_ms):
-    """Which window instance this is, to the minute. Providers re-state the same
-    reset with millisecond jitter - Claude's weekly moved across 56 distinct
-    values inside one second - and matching those exactly meant a sample almost
-    never belonged to "this" window, so no rate could ever form and no
-    acknowledgement could ever stick."""
-    return (int(resets_ms) // 60_000) * 60_000
+    """Which window instance this is, rounded to the nearest minute. Providers
+    re-state the same reset with millisecond jitter - Claude's weekly moved
+    across 56 distinct values inside one second, and floor-truncating split
+    timestamps straddling a minute boundary."""
+    ms = int(resets_ms)
+    if ms <= 0:
+        return 0
+    return ((ms + 30_000) // 60_000) * 60_000
 
 
 
@@ -1918,7 +1990,7 @@ def burndown_series(points, resets, window, pct_now, since=0):
     SERIES_MAX_POINTS and always ending on the present moment, so the line the
     card draws stops exactly where the hero number says you are."""
     start = resets - window
-    mine = [(t, p) for t, p, r in points if r == resets and max(start, since) <= t <= now_ms]
+    mine = [(t, p) for t, p, r in points if abs(r - resets) <= GIFT_ID_SLACK_MS and max(start, since) <= t <= now_ms]
     if len(mine) > SERIES_MAX_POINTS - 1:
         step = len(mine) / float(SERIES_MAX_POINTS - 1)
         mine = [mine[int(i * step)] for i in range(SERIES_MAX_POINTS - 1)]
@@ -1952,16 +2024,19 @@ def pace_for(row, key, live, rebase_at=0):
            # A plan change inside this window: samples before it were measured
            # against another pool and are not compared with the ones after.
            "rebaseAt": 0}
-    if not isinstance(pct, (int, float)) or pct < 0 or not resets:
+    if (isinstance(pct, bool) or not isinstance(pct, (int, float))
+            or not math.isfinite(pct) or pct < 0 or not resets):
+        return out
+    left_ms = resets - now_ms
+    if left_ms <= 0:
         return out
     points = PACE["samples"].get(key) or []
     prev_resets = 0
     for _, _, r in points:
-        if r and r < resets:
+        if r and r < resets and abs(r - resets) > GIFT_ID_SLACK_MS:
             prev_resets = max(prev_resets, r)
     window = window_ms_for(row.get("label"), resets, prev_resets)
-    left_ms = resets - now_ms
-    if window <= 0 or left_ms <= 0:
+    if window <= 0:
         return out
     out["fullWindowMs"] = window
     # Fred, 2026-10-12: SuperGrok Plus to Heavy, 14% to 8% with the reset date
@@ -1992,7 +2067,7 @@ def pace_for(row, key, live, rebase_at=0):
     if elapsed >= 0.01:
         out["ratio"] = pct / elapsed
     # Only the rows this machine samples can carry a rate.
-    rate = recent_rate_per_hour([p for p in points if p[2] == resets], out["fullWindowMs"]) if live else None
+    rate = recent_rate_per_hour([p for p in points if abs(p[2] - resets) <= GIFT_ID_SLACK_MS], out["fullWindowMs"]) if live else None
     if rate is not None:
         out["ratePerHour"] = rate
         projected = pct + rate * hours_left
@@ -2016,7 +2091,9 @@ def pace_for(row, key, live, rebase_at=0):
         # "stop in 23h". A slice that outlasts its own 24 hours needs no clock.
         if rate is not None and rate > 0.0005:
             hours = ceiling / rate
-            if hours < 24.0 and hours * 3600_000 < left_ms:
+            # Require at least one minute inside the 24h horizon so minute-level
+            # reset rounding does not turn an exact even pace into "stop in 23h 59m".
+            if hours < 24.0 - (1.0 / 60.0) and hours * 3600_000 < left_ms:
                 out["stopInMs"] = int(hours * 3600_000)
                 out["stopAtMs"] = int(now_ms + hours * 3600_000)
 
@@ -2024,7 +2101,7 @@ def pace_for(row, key, live, rebase_at=0):
         # After a gift, today starts at the gift: midnight's figure belongs to
         # the plan that was wiped.
         midnight = max(local_midnight_ms(), out["giftAt"])
-        before = [p for p in points if p[0] <= midnight and p[2] == resets]
+        before = [p for p in points if p[0] <= midnight and abs(p[2] - resets) <= GIFT_ID_SLACK_MS]
         if before:
             at_midnight = before[-1][1]
             out["todayUsed"] = max(0.0, pct - at_midnight)
@@ -2050,6 +2127,12 @@ def with_pace(agent_payload, agent_name):
     if not isinstance(rows, list):
         return agent_payload
     live = agent_payload.get("limitsLive") is not False
+    raw_measured = agent_payload.get("limitsMeasuredAt")
+    measured_at = (int(raw_measured)
+                   if isinstance(raw_measured, (int, float)) and not isinstance(raw_measured, bool)
+                   and math.isfinite(raw_measured) and raw_measured > 0
+                   else 0)
+    slack = globals().get("GIFT_ID_SLACK_MS", 2 * 60_000)
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -2057,7 +2140,8 @@ def with_pace(agent_payload, agent_name):
         row["pace"] = pace_for(row, key, live, int(agent_payload.get("planChangedAt") or 0))
         pct = row.get("percent")
         resets = window_id(parse_iso_ms(row.get("resetsAt")))
-        if not isinstance(pct, (int, float)) or pct < 0 or not resets:
+        if (isinstance(pct, bool) or not isinstance(pct, (int, float))
+                or not math.isfinite(pct) or pct < 0 or not resets):
             continue
         # A window that has already reset has nothing left to pace: a source
         # that keeps restating it (Kimi's cached figures sat on 2026-10-19 for a
@@ -2072,9 +2156,17 @@ def with_pace(agent_payload, agent_name):
         # 93.286412...): 770 lines an hour for one window instead of 12, 354k of
         # them in 19 days, read whole and rewritten on every tick.
         stored = round(float(pct), 6)
-        # One line per window per five minutes, plus every real change: the
-        # collector ticks every few seconds and this file is read whole.
-        if last is None or last[2] != resets or abs(last[1] - stored) > 1e-9 or now_ms - last[0] >= SAMPLE_MIN_GAP_MS:
+        # One line per window per five minutes for fresh live probes, plus every
+        # real change. Snapshot/paused rows and frozen probes (measuredAt <= last
+        # sample time) only write on an actual percent or window change.
+        changed = (last is None
+                   or abs(last[2] - resets) > slack
+                   or abs(last[1] - stored) > 1e-9)
+        fresh_gap = (last is not None
+                     and live
+                     and not (measured_at > 0 and measured_at <= last[0])
+                     and now_ms - last[0] >= SAMPLE_MIN_GAP_MS)
+        if changed or fresh_gap:
             PACE["next"].append(json.dumps({"ts": now_ms, "key": key, "pct": stored, "resets": resets}))
     return agent_payload
 
@@ -2198,7 +2290,8 @@ KIMI_RETRY_MS = 300 * 1000
 
 def kimi_recently_tried(name):
     try:
-        return now_ms - int((OUT_DIR / (name + ".tried")).read_text()) < KIMI_RETRY_MS
+        ts = int((OUT_DIR / (name + ".tried")).read_text(errors="replace"))
+        return 0 <= now_ms - ts < KIMI_RETRY_MS
     except (OSError, ValueError):
         return False
 
@@ -2218,16 +2311,21 @@ def kimi_note_try(name, tried):
 
 def kimi_window_label(window):
     """"5-hour" from {duration: 300, timeUnit: TIME_UNIT_MINUTE}."""
+    if not isinstance(window, dict):
+        return ""
+    dur = window.get("duration")
+    if isinstance(dur, bool):
+        return ""
     try:
-        n = int(window.get("duration") or 0)
-    except (TypeError, ValueError):
+        n = int(dur or 0)
+    except (TypeError, ValueError, OverflowError):
         return ""
     unit = str(window.get("timeUnit") or "").replace("TIME_UNIT_", "").lower()
     if n <= 0 or not unit:
         return ""
     if unit == "minute" and n % 60 == 0:
         n, unit = n // 60, "hour"
-    return "%d-%s" % (n, unit)
+    return ("%d-%s" % (n, unit))[:48]
 
 
 def kimi_limits_from_usages(raw):
@@ -2239,41 +2337,60 @@ def kimi_limits_from_usages(raw):
     binding one, so it wins the 5-hour row and the duplicate credit ratio for
     the same span is dropped rather than printed twice.
     """
+    import math
+    if not isinstance(raw, dict):
+        return []
     out = []
     seen_hours = set()
-    for entry in (raw.get("limits") or []):
-        if not isinstance(entry, dict):
-            continue
-        window = entry.get("window") if isinstance(entry.get("window"), dict) else {}
-        detail = entry.get("detail") if isinstance(entry.get("detail"), dict) else {}
-        label = kimi_window_label(window)
-        try:
-            limit = float(detail.get("limit") or 0)
-            used = float(detail.get("used") or 0)
-        except (TypeError, ValueError):
-            continue
-        if not label or limit <= 0:
-            continue
-        seen_hours.add(label)
-        out.append({"label": "Session (%s)" % label,
-                    "percent": max(0.0, min(1.0, used / limit)),
-                    "resetsAt": str(detail.get("resetTime") or "")})
+    raw_limits = raw.get("limits")
+    if isinstance(raw_limits, list):
+        for entry in raw_limits:
+            if not isinstance(entry, dict):
+                continue
+            window = entry.get("window") if isinstance(entry.get("window"), dict) else {}
+            detail = entry.get("detail") if isinstance(entry.get("detail"), dict) else {}
+            label = kimi_window_label(window)
+            raw_limit = detail.get("limit")
+            raw_used = detail.get("used")
+            if isinstance(raw_limit, bool) or isinstance(raw_used, bool):
+                continue
+            try:
+                limit = float(raw_limit or 0)
+                used = float(raw_used or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not label or not math.isfinite(limit) or not math.isfinite(used) or limit <= 0:
+                continue
+            ratio = used / limit
+            if not math.isfinite(ratio):
+                continue
+            seen_hours.add(label)
+            out.append({"label": ("Session (%s)" % label)[:64],
+                        "percent": max(0.0, min(1.0, ratio)),
+                        "resetsAt": str(detail.get("resetTime") or "")[:40]})
     names = {"limit_5h": ("Session (5-hour)", "5-hour"),
              "limit_month_total": ("Monthly (total)", ""),
              "limit_month_code": ("Monthly (code)", "")}
-    for key, (label, span) in names.items():
-        entry = (raw.get("usages") or {}).get(key)
-        if not isinstance(entry, dict):
-            continue
-        if span and span in seen_hours:
-            continue  # the request window above already speaks for this span
-        try:
-            ratio = float(entry.get("used_ratio") or 0)
-        except (TypeError, ValueError):
-            continue
-        out.append({"label": label,
-                    "percent": max(0.0, min(1.0, ratio)),
-                    "resetsAt": str(entry.get("reset_time") or "")})
+    raw_usages = raw.get("usages")
+    if isinstance(raw_usages, dict):
+        for key, (label, span) in names.items():
+            entry = raw_usages.get(key)
+            if not isinstance(entry, dict):
+                continue
+            if span and span in seen_hours:
+                continue  # the request window above already speaks for this span
+            raw_ratio = entry.get("used_ratio")
+            if isinstance(raw_ratio, bool):
+                continue
+            try:
+                ratio = float(raw_ratio or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(ratio):
+                continue
+            out.append({"label": label[:64],
+                        "percent": max(0.0, min(1.0, ratio)),
+                        "resetsAt": str(entry.get("reset_time") or "")[:40]})
     return out
 
 
@@ -2282,10 +2399,14 @@ def refresh_kimi_usage():
     this was first written off as unavailable."""
     path = OUT_DIR / "kimi-usage.json"
     try:
-        cached = json.loads(path.read_text())
-        if now_ms - int(cached.get("measuredAt") or 0) < KIMI_USAGE_TTL_MS:
-            return
-    except (OSError, ValueError, TypeError):
+        cached = json.loads(path.read_text(errors="replace"))
+        if isinstance(cached, dict):
+            measured_at = cached.get("measuredAt")
+            if (isinstance(measured_at, (int, float)) and not isinstance(measured_at, bool)
+                    and math.isfinite(measured_at)
+                    and 0 <= now_ms - int(measured_at) < KIMI_USAGE_TTL_MS):
+                return
+    except (OSError, ValueError, TypeError, OverflowError):
         pass
     if kimi_recently_tried("kimi-usage"):
         return
@@ -2302,18 +2423,31 @@ def refresh_kimi_usage():
         with urllib.request.urlopen(req, timeout=5) as response:
             raw = json.loads(response.read(262144).decode("utf-8", "replace"))
         limits = kimi_limits_from_usages(raw if isinstance(raw, dict) else {})
-    except (urllib.error.URLError, OSError, ValueError, TypeError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError,
+            *globals().get("MALFORMED", (TypeError, ValueError, AttributeError, KeyError, OverflowError))):
         return  # keep the last good answer rather than blanking a real figure
     if not limits:
         return
     try:
         OUT_DIR.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(OUT_DIR), prefix=".kimi-usage.", suffix=".tmp")
-        with os.fdopen(fd, "w") as stream:
-            stream.write(json.dumps({"limits": limits, "measuredAt": now_ms}))
-        os.replace(tmp, path)
+        text = json.dumps({"limits": limits, "measuredAt": now_ms}, allow_nan=False)
+        writer = globals().get("write_atomic")
+        if writer is not None:
+            writer(path, text)
+        else:
+            fd, tmp = tempfile.mkstemp(dir=str(OUT_DIR), prefix=".kimi-usage.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as stream:
+                    stream.write(text)
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
         kimi_note_try("kimi-usage", False)
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 
@@ -2324,12 +2458,16 @@ def refresh_kimi_plan():
     worth breaking a collection over."""
     path = OUT_DIR / "kimi-plan.json"
     try:
-        cached = json.loads(path.read_text())
+        cached = json.loads(path.read_text(errors="replace"))
         # A record written before Burn Bar named accounts has no "account" key at
         # all; that is stale on purpose, so one /me call fills it in.
-        if "account" in cached and now_ms - int(cached.get("measuredAt") or 0) < KIMI_PLAN_TTL_MS:
-            return
-    except (OSError, ValueError, TypeError):
+        if isinstance(cached, dict) and "account" in cached:
+            measured_at = cached.get("measuredAt")
+            if (isinstance(measured_at, (int, float)) and not isinstance(measured_at, bool)
+                    and math.isfinite(measured_at)
+                    and 0 <= now_ms - int(measured_at) < KIMI_PLAN_TTL_MS):
+                return
+    except (OSError, ValueError, TypeError, OverflowError):
         pass
     if kimi_recently_tried("kimi-plan"):
         return
@@ -2348,18 +2486,31 @@ def refresh_kimi_plan():
         info = data if isinstance(data, dict) else {}
         tier = str(info.get("user_level_name") or "")[:40]
         account = clean_account(info.get("email")) or clean_account(info.get("nickname"))
-    except (urllib.error.URLError, OSError, ValueError, TypeError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError,
+            *globals().get("MALFORMED", (TypeError, ValueError, AttributeError, KeyError, OverflowError))):
         return
     if not tier and not account:
         return
     try:
         OUT_DIR.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(OUT_DIR), prefix=".kimi-plan.", suffix=".tmp")
-        with os.fdopen(fd, "w") as stream:
-            stream.write(json.dumps({"tier": tier, "account": account, "measuredAt": now_ms}))
-        os.replace(tmp, path)
+        text = json.dumps({"tier": tier, "account": account, "measuredAt": now_ms}, allow_nan=False)
+        writer = globals().get("write_atomic")
+        if writer is not None:
+            writer(path, text)
+        else:
+            fd, tmp = tempfile.mkstemp(dir=str(OUT_DIR), prefix=".kimi-plan.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as stream:
+                    stream.write(text)
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
         kimi_note_try("kimi-plan", False)
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 
@@ -2373,15 +2524,20 @@ def with_kimi_plan(agent_payload):
     limits = []
     measured = 0
     try:
-        raw = json.loads((OUT_DIR / "kimi-usage.json").read_text())
+        raw = json.loads((OUT_DIR / "kimi-usage.json").read_text(errors="replace"))
         if isinstance(raw, dict) and isinstance(raw.get("limits"), list):
-            limits = raw["limits"]
-            measured = int(raw.get("measuredAt") or 0)
-    except (OSError, ValueError, TypeError):
+            limits = [{"label": str(l.get("label") or "")[:64],
+                       "percent": norm_percent(l.get("percent")),
+                       "resetsAt": str(l.get("resetsAt") or "")[:40]}
+                      for l in raw["limits"] if isinstance(l, dict)]
+            raw_m = raw.get("measuredAt")
+            if isinstance(raw_m, (int, float)) and not isinstance(raw_m, bool) and math.isfinite(raw_m) and raw_m > 0:
+                measured = int(raw_m)
+    except (OSError, ValueError, TypeError, OverflowError):
         pass
     tier = ""
     try:
-        plan = json.loads((OUT_DIR / "kimi-plan.json").read_text())
+        plan = json.loads((OUT_DIR / "kimi-plan.json").read_text(errors="replace"))
         if isinstance(plan, dict):
             tier = str(plan.get("tier") or "")[:40]
     except (OSError, ValueError, TypeError):
@@ -2611,23 +2767,41 @@ def fetch_hex_usage(url):
         return {}
 
 
+def valid_hex_loaded(rows):
+    if not isinstance(rows, list):
+        return False
+    for m in rows:
+        if not isinstance(m, dict):
+            return False
+        v = m.get("vramGb")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            return False
+    return True
+
+
 def hex_probe():
     global hex_probe_fresh, hex_new_sample
     if not HEX_URL:
         return {"configured": False, "online": False, "error": "", "at": 0, "loaded": [], "inv": {}, "usage": {}}
     prev = {}
     try:
-        prev = json.loads(HEX_PROBE_FILE.read_text())
-        at = prev.get("at")
-        if (prev.get("url") == HEX_URL and isinstance(at, int) and not isinstance(at, bool)
-                and 0 <= now_ms - at < HEX_PROBE_TTL_MS and isinstance(prev.get("loaded"), list)):
-            return dict(prev, configured=True)
+        parsed = json.loads(HEX_PROBE_FILE.read_text(errors="replace"))
+        if isinstance(parsed, dict):
+            prev = parsed
+            at = prev.get("at")
+            if (prev.get("url") == HEX_URL and isinstance(at, int) and not isinstance(at, bool)
+                    and 0 <= now_ms - at < HEX_PROBE_TTL_MS
+                    and valid_hex_loaded(prev.get("loaded"))
+                    and isinstance(prev.get("inv", {}), dict)
+                    and isinstance(prev.get("usage", {}), dict)):
+                return dict(prev, configured=True)
     except Exception:
         prev = {}
     online, error, loaded = fetch_hex_ps(HEX_URL)
     hex_probe_fresh = True
     inv = prev.get("inv") if isinstance(prev.get("inv"), dict) and prev.get("url") == HEX_URL else {}
-    if online and not (isinstance(inv.get("at"), int) and 0 <= now_ms - inv["at"] < HEX_INV_TTL_MS):
+    if online and not (isinstance(inv.get("at"), int) and not isinstance(inv.get("at"), bool)
+                       and 0 <= now_ms - inv["at"] < HEX_INV_TTL_MS):
         inv = fetch_hex_inventory(HEX_URL)
     usage = fetch_hex_usage(HEX_URL) if online else {}
     if online:
@@ -2644,11 +2818,17 @@ def hex_fleet(state):
     sees every client, not just this machine."""
     samples = []
     try:
-        for line in HEX_SAMPLES_FILE.read_text().splitlines():
+        for line in HEX_SAMPLES_FILE.read_text(errors="replace").splitlines():
             try:
                 rec = json.loads(line)
-                if (isinstance(rec.get("ts"), int) and in_window(rec["ts"]) and isinstance(rec.get("names"), list)
-                        and isinstance(rec.get("gb"), (int, float)) and 0 <= rec["gb"] < 100_000):
+                if not isinstance(rec, dict):
+                    continue
+                ts = rec.get("ts")
+                gb = rec.get("gb")
+                if (isinstance(ts, int) and not isinstance(ts, bool) and in_window(ts)
+                        and isinstance(rec.get("names"), list)
+                        and isinstance(gb, (int, float)) and not isinstance(gb, bool)
+                        and math.isfinite(gb) and 0 <= gb < 100_000):
                     samples.append(rec)
             except (ValueError, AttributeError):
                 continue
@@ -2675,9 +2855,18 @@ def hex_fleet(state):
         b = bucket_for(rec["ts"])
         if b is not None:
             b["hexGb"] = max(b["hexGb"], float(rec["gb"]))
-    inv = state.get("inv") or {}
+    inv = state.get("inv") if isinstance(state.get("inv"), dict) else {}
+    loaded_rows = state.get("loaded") if isinstance(state.get("loaded"), list) else []
+    resident_gb = sum(
+        float(m["vramGb"]) for m in loaded_rows
+        if isinstance(m, dict)
+        and isinstance(m.get("vramGb"), (int, float))
+        and not isinstance(m.get("vramGb"), bool)
+        and math.isfinite(m["vramGb"])
+        and m["vramGb"] >= 0
+    )
     return {
-        "residentGb": round(sum(m["vramGb"] for m in state.get("loaded", [])), 1),
+        "residentGb": round(resident_gb, 1),
         "peakGb": round(peak, 1), "samples": len(samples),
         "busyPct": round(100 * busy / len(samples)) if samples else 0,
         "swaps": swaps, "lastSwapAt": last_swap,
@@ -2746,37 +2935,6 @@ for _name, _reader in (("claude", claude_account), ("codex", codex_account), ("g
     payload[_name]["accountLabel"], payload[_name]["accountDetail"] = safe_account(_reader)
 
 
-def write_atomic(target, text):
-    """Unique temp file in the target's directory, then rename: a second
-    collector sharing this state dir can never publish half of ours or
-    trip over a shared temp name."""
-    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix="." + target.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(text)
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
-# The state directory is the one thing that has to work. This runs as a widget
-# subprocess, where a traceback in the journal says less than one clear line.
-try:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    # One collector per state directory at a time. If another holds the lock it
-    # is about to publish the same answer; leave quietly rather than race it.
-    lock = open(LOCK_FILE, "w")
-except OSError as e:
-    sys.exit("burnbar-collect: cannot use %s: %s" % (OUT_DIR, e.strerror or e))
-try:
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except OSError:
-    sys.exit(0)
-
 # allow_nan=False: a NaN would serialise as a bare NaN token, which is not JSON
 # and would leave the widget holding whatever it parsed last.
 try:
@@ -2792,10 +2950,14 @@ if hex_probe_fresh:
     try:
         write_atomic(HEX_PROBE_FILE, json.dumps(hex_state, allow_nan=False))
         if hex_new_sample:
-            with open(HEX_SAMPLES_FILE, "a") as fh:
-                fh.write(json.dumps(hex_new_sample) + "\n")
+            line = json.dumps(hex_new_sample, allow_nan=False) + "\n"
+            if HEX_SAMPLES_FILE.exists():
+                with open(HEX_SAMPLES_FILE, "a") as fh:
+                    fh.write(line)
+            else:
+                write_atomic(HEX_SAMPLES_FILE, line)
             if HEX_SAMPLES_FILE.stat().st_size > 400_000:     # keep only what the window can still use
-                keep = HEX_SAMPLES_FILE.read_text().splitlines()[-4000:]
+                keep = HEX_SAMPLES_FILE.read_text(errors="replace").splitlines()[-4000:]
                 write_atomic(HEX_SAMPLES_FILE, "\n".join(keep) + "\n")
     except (OSError, ValueError):
         pass  # only costs one extra probe next run

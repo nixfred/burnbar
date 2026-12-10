@@ -19,6 +19,7 @@ zeros that look like an idle board.
 """
 
 import argparse
+import http.client
 import json
 import math
 import os
@@ -48,23 +49,76 @@ COMPUTE_GPU_VENDORS = {
 
 # Runs on the Ollama box. Prints "key value…" lines; every read is a sysfs
 # or /proc file, so a missing one costs a blank line, never a hang. The
-# 200 ms sleep is the CPU sample window.
+# 200 ms sleep is the CPU sample window. Uses POSIX read builtins rather than
+# forking cat for every /proc PID.
 TELEMETRY_SNIPPET = r'''
 G=/sys/devices/platform/bus@0/17000000.gpu
-ticks() { t=0; for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = ollama ] || continue; set -- $(cat $p/stat 2>/dev/null); t=$((t + ${14:-0} + ${15:-0})); done; echo $t; }
-total() { set -- $(grep "^cpu " /proc/stat); echo $(($2+$3+$4+$5+$6+$7+$8)); }
+ticks() {
+  t=0
+  for p in /proc/[0-9]*; do
+    [ -r "$p/comm" ] || continue
+    comm=""
+    { IFS= read -r comm < "$p/comm"; } 2>/dev/null || [ -n "$comm" ] || continue
+    [ "$comm" = ollama ] || continue
+    st=""
+    { IFS= read -r st < "$p/stat"; } 2>/dev/null || [ -n "$st" ] || continue
+    st=${st##*)}
+    set -- $st
+    t=$((t + ${12:-0} + ${13:-0}))
+  done
+  echo "$t"
+}
+total() {
+  while read -r k u n s i w q sq _; do
+    if [ "$k" = cpu ]; then
+      echo $(( ${u:-0} + ${n:-0} + ${s:-0} + ${i:-0} + ${w:-0} + ${q:-0} + ${sq:-0} ))
+      return
+    fi
+  done < /proc/stat
+  echo 0
+}
 t1=$(ticks); c1=$(total); sleep 0.2; t2=$(ticks); c2=$(total)
 echo "cpu_ticks $((t2-t1)) $((c2-c1))"
-echo "gpu_load $(cat $G/load 2>/dev/null)"
-echo "gpu_hz $(cat $G/devfreq/17000000.gpu/cur_freq 2>/dev/null) $(cat $G/devfreq/17000000.gpu/max_freq 2>/dev/null)"
-for z in /sys/class/thermal/thermal_zone*; do case "$(cat $z/type 2>/dev/null)" in gpu-thermal) echo "temp_gpu $(cat $z/temp 2>/dev/null)";; esac; done
-for h in /sys/class/hwmon/hwmon*; do case "$(cat $h/name 2>/dev/null)" in
-  ina3221) for i in 1 2 3; do echo "rail_$(cat $h/in${i}_label 2>/dev/null) $(cat $h/in${i}_input 2>/dev/null) $(cat $h/curr${i}_input 2>/dev/null)"; done;;
-  pwmfan) echo "fan_pwm $(cat $h/pwm1 2>/dev/null)";;
-esac; done
+gl=""; { IFS= read -r gl < "$G/load"; } 2>/dev/null || true
+echo "gpu_load $gl"
+gf=""; gm=""
+{ IFS= read -r gf < "$G/devfreq/17000000.gpu/cur_freq"; } 2>/dev/null || true
+{ IFS= read -r gm < "$G/devfreq/17000000.gpu/max_freq"; } 2>/dev/null || true
+echo "gpu_hz $gf $gm"
+for z in /sys/class/thermal/thermal_zone*; do
+  [ -r "$z/type" ] || continue
+  zt=""; { IFS= read -r zt < "$z/type"; } 2>/dev/null || true
+  case "$zt" in gpu-thermal)
+    zv=""; { IFS= read -r zv < "$z/temp"; } 2>/dev/null || true
+    echo "temp_gpu $zv"
+  ;; esac
+done
+for h in /sys/class/hwmon/hwmon*; do
+  [ -r "$h/name" ] || continue
+  hn=""; { IFS= read -r hn < "$h/name"; } 2>/dev/null || true
+  case "$hn" in
+    ina3221) for i in 1 2 3; do
+      rl=""; rv=""; rc=""
+      { IFS= read -r rl < "$h/in${i}_label"; } 2>/dev/null || true
+      { IFS= read -r rv < "$h/in${i}_input"; } 2>/dev/null || true
+      { IFS= read -r rc < "$h/curr${i}_input"; } 2>/dev/null || true
+      echo "rail_${rl} ${rv} ${rc}"
+    done;;
+    pwmfan)
+      fp=""; { IFS= read -r fp < "$h/pwm1"; } 2>/dev/null || true
+      echo "fan_pwm $fp"
+    ;;
+  esac
+done
 echo "mem $(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print t, a}' /proc/meminfo)"
 echo "model $(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
 '''
+
+
+NON_HTTP_SCHEMES = frozenset({
+    "file", "ftp", "ftps", "gopher", "data", "javascript",
+    "mailto", "ssh", "unix", "ws", "wss",
+})
 
 
 def bounded_text(value, limit: int = MAX_TEXT_LENGTH) -> str:
@@ -74,12 +128,21 @@ def bounded_text(value, limit: int = MAX_TEXT_LENGTH) -> str:
 
 
 def normalize_url(url: str) -> str:
-    url = url.strip()
+    raw = str(url or "")
+    if any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise ValueError("Ollama URL must not contain control characters")
+    url = raw.strip()
+    if not url or any(ord(c) <= 32 or ord(c) == 127 or c.isspace() for c in url):
+        raise ValueError("Ollama URL must not contain whitespace or control characters")
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme.lower() in ("http", "https") and not parsed.netloc:
-        raise ValueError("Ollama URL must use http or https with a host")
-    url = url if "://" in url else "http://" + url
-    parsed = urllib.parse.urlsplit(url)
+    if "://" not in url:
+        if parsed.scheme:
+            scheme_low = parsed.scheme.lower()
+            port_part = parsed.path.split("/", 1)[0]
+            if scheme_low in ("http", "https") or scheme_low in NON_HTTP_SCHEMES or not (port_part.isascii() and port_part.isdigit()):
+                raise ValueError("Ollama URL must use http or https with a host")
+        url = "http://" + url
+        parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
         raise ValueError("Ollama URL must use http or https with a host")
     try:
@@ -150,7 +213,7 @@ def pci_compute_gpus(sys_pci=None) -> list:
     if not root.is_dir():
         return found
     try:
-        devices = list(root.iterdir())
+        devices = sorted(root.iterdir())
     except OSError:
         return found
     for dev in devices:
@@ -209,24 +272,57 @@ def this_machine_gpu() -> dict:
             "where": "none", "reason": "no discrete GPU"}
 
 
+REMOTE_GPU_SNIPPET = r'''
+if [ -f /etc/nv_tegra_release ]; then
+  echo tegra
+  tr -d '\0' < /proc/device-tree/model 2>/dev/null
+  echo
+  exit 0
+fi
+if command -v nvidia-smi >/dev/null 2>&1; then
+  out=$(nvidia-smi -L 2>/dev/null | head -1)
+  case "$out" in
+    [Gg][Pp][Uu]\ *)
+      echo nvidia
+      printf '%s\n' "$out"
+      exit 0
+      ;;
+  esac
+fi
+found=""
+for d in /sys/bus/pci/devices/*; do
+  [ -r "$d/vendor" ] && [ -r "$d/class" ] || continue
+  v=""; c=""
+  { IFS= read -r v < "$d/vendor"; } 2>/dev/null || [ -n "$v" ] || continue
+  { IFS= read -r c < "$d/class"; } 2>/dev/null || [ -n "$c" ] || continue
+  case "$c" in
+    0x0300*|0x0302*|0x0380*|0X0300*|0X0302*|0X0380*) ;;
+    *) continue ;;
+  esac
+  case "$v" in
+    0x10de|0X10DE|0x10DE) found=nvidia; break ;;
+    0x1002|0X1002) found=amd; break ;;
+  esac
+done
+if [ -n "$found" ]; then
+  echo "$found"
+else
+  echo none
+fi
+'''
+
+
 def probe_remote_gpu(host: str) -> dict:
-    """One cheap ssh: is there a Jetson or nvidia-smi on that box?"""
+    """One cheap ssh: is there a Jetson, NVIDIA, or AMD compute GPU on that box?"""
     try:
         dest = ssh_host(host)
     except ValueError as error:
         return {"hasGpu": False, "gpuName": "", "backend": "none",
                 "where": "none", "reason": bounded_text(error, MAX_ERROR_LENGTH)}
-    snippet = (
-        "if [ -f /etc/nv_tegra_release ]; then echo tegra; "
-        "tr -d '\\0' < /proc/device-tree/model 2>/dev/null; "
-        "elif command -v nvidia-smi >/dev/null 2>&1; then echo nvidia; "
-        "nvidia-smi -L 2>/dev/null | head -1; "
-        "else echo none; fi"
-    )
     command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
-               "-o", "LogLevel=ERROR", "--", dest, "sh", "-c", snippet]
+               "-o", "LogLevel=ERROR", "--", dest, "sh", "-s"]
     try:
-        run = subprocess.run(command, capture_output=True, text=True, timeout=8)
+        run = subprocess.run(command, input=REMOTE_GPU_SNIPPET, capture_output=True, text=True, timeout=8)
     except FileNotFoundError:
         return {"hasGpu": False, "gpuName": "", "backend": "none",
                 "where": "none", "reason": "ssh not found"}
@@ -249,16 +345,23 @@ def probe_remote_gpu(host: str) -> dict:
         if ":" in name:
             name = name.split(":", 1)[-1]
         name = name.split("(UUID", 1)[0].strip()
+        if "[N/A]" in name:
+            name = ""
         return {"hasGpu": True, "gpuName": bounded_text(name or "NVIDIA", 64),
                 "backend": "nvidia", "where": "remote", "reason": ""}
+    if kind == "amd":
+        return {"hasGpu": True, "gpuName": bounded_text(name or "AMD", 64),
+                "backend": "amd", "where": "remote", "reason": ""}
     return {"hasGpu": False, "gpuName": "", "backend": "none",
             "where": "none", "reason": "no discrete GPU on %s" % dest}
 
 
 def discover_gpu(host: str) -> dict:
-    """Compute GPU on *this* machine only. A Jetson down the hall is not
-    this laptop's GPU; Intel iGPU is not one either."""
-    return this_machine_gpu()
+    """Compute GPU on the configured Ollama host (local or remote over ssh).
+    Intel iGPU is not one."""
+    if is_local_host(host):
+        return this_machine_gpu()
+    return probe_remote_gpu(host)
 
 
 def reject_nonfinite(value: str):
@@ -331,7 +434,7 @@ def ollama_version(url: str) -> str:
         with urllib.request.urlopen(normalize_url(url) + "/api/version", timeout=HTTP_TIMEOUT) as response:
             payload = read_json_response(response)
         return bounded_text(payload.get("version"), 32)
-    except (OSError, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+    except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
         return ""
 
 
@@ -401,16 +504,16 @@ def ollama_ticks(proc="/proc") -> int:
         if not name.isdigit():
             continue
         try:
-            with open("%s/%s/comm" % (proc, name)) as handle:
-                if handle.read().strip() != "ollama":
+            with open("%s/%s/comm" % (proc, name), "rb") as handle:
+                if handle.read().strip() != b"ollama":
                     continue
-            with open("%s/%s/stat" % (proc, name)) as handle:
+            with open("%s/%s/stat" % (proc, name), "rb") as handle:
                 stat = handle.read()
         except OSError:
             continue  # gone between the listing and the read
         # The name sits in parentheses and may hold spaces, so count fields from
         # the last ")": state is the first after it, utime and stime the 12th, 13th.
-        rest = stat.rpartition(")")[2].split()
+        rest = stat.rpartition(b")")[2].split()
         try:
             total += int(rest[11]) + int(rest[12])
         except (IndexError, ValueError):
@@ -421,7 +524,7 @@ def ollama_ticks(proc="/proc") -> int:
 def all_cpu_ticks(path="/proc/stat") -> int:
     """Ticks every CPU has spent, user through softirq, from the first "cpu" line."""
     try:
-        with open(path) as handle:
+        with open(path, encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 if line.startswith("cpu "):
                     return sum(int(value) for value in line.split()[1:8])
@@ -497,16 +600,18 @@ def amd_telemetry(sys_drm=None) -> tuple[dict, str]:
     """
     root = Path(sys_drm) if sys_drm else Path("/sys/class/drm")
     try:
-        cards = sorted(root.glob("card[0-9]*"))
+        cards = sorted(
+            (card for card in root.glob("card[0-9]*") if card.name[4:].isdigit()),
+            key=lambda card: int(card.name[4:]),
+        )
     except OSError:
         cards = []
+    fallback_fields = None
     for card in cards:
-        if not card.name[4:].isdigit():
-            continue
         device = card / "device"
         if _read_text(device / "vendor").lower() != "0x1002":
             continue
-        fields = {"gpuName": "AMD", "cpu": local_ollama_cpu()}
+        fields = {"gpuName": "AMD"}
 
         def reading(path, key, scale=1.0, limit=None):
             raw = _read_text(path)
@@ -529,15 +634,24 @@ def amd_telemetry(sys_drm=None) -> tuple[dict, str]:
             reading(monitor / "temp1_input", "tempC", 0.001)
             reading(monitor / "freq1_input", "clockMhz", 0.000001)
             reading(monitor / "power1_average", "powerW", 0.000001)
+            if "powerW" not in fields:
+                reading(monitor / "power1_input", "powerW", 0.000001)
             reading(monitor / "power1_cap", "powerLimitW", 0.000001)
             break
-        return fields, "" if "gpu" in fields else "AMD GPU load counter unavailable"
+        if "gpu" in fields:
+            fields["cpu"] = local_ollama_cpu()
+            return fields, ""
+        if fallback_fields is None:
+            fallback_fields = fields
+    if fallback_fields is not None:
+        fallback_fields["cpu"] = local_ollama_cpu()
+        return fallback_fields, "AMD GPU load counter unavailable"
     return {}, "AMD DRM device not found"
 
 
 def tegra_telemetry_local() -> tuple[dict, str]:
     try:
-        run = subprocess.run(["sh", "-c", TELEMETRY_SNIPPET], capture_output=True, text=True, timeout=SSH_TIMEOUT)
+        run = subprocess.run(["sh", "-s"], input=TELEMETRY_SNIPPET, capture_output=True, text=True, timeout=SSH_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as error:
         return {}, bounded_text(error, MAX_ERROR_LENGTH)
     if run.returncode != 0:
@@ -554,9 +668,10 @@ def telemetry_ssh(host: str) -> tuple[dict, str]:
     prompting a process nobody can see; the ConnectTimeout bounds a box that
     is off, and the subprocess timeout bounds one that answers and stalls."""
     command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "ServerAliveInterval=3",
-               "-o", "LogLevel=ERROR", "--", host, "sh", "-c", TELEMETRY_SNIPPET]
+               "-o", "LogLevel=ERROR", "--", host, "sh", "-s"]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=SSH_TIMEOUT, check=False)
+        result = subprocess.run(command, input=TELEMETRY_SNIPPET, capture_output=True, text=True,
+                                timeout=SSH_TIMEOUT, check=False)
     except FileNotFoundError:
         return {}, "ssh not found"
     except subprocess.SubprocessError as error:
@@ -571,18 +686,18 @@ def telemetry_ssh(host: str) -> tuple[dict, str]:
 
 
 def telemetry(host: str, gpu_info=None) -> tuple[dict, str]:
-    """Hardware figures for the Ollama box. Local NVIDIA/Jetson never ssh."""
+    """Hardware figures for the Ollama box. Local NVIDIA/Jetson/AMD never ssh."""
+    if not is_local_host(host):
+        return telemetry_ssh(host)
     info = gpu_info if isinstance(gpu_info, dict) else this_machine_gpu()
-    if is_local_host(host):
-        backend = info.get("backend") or ""
-        if backend == "nvidia":
-            return nvidia_telemetry()
-        if backend == "tegra":
-            return tegra_telemetry_local()
-        if backend == "amd":
-            return amd_telemetry()
-        return {}, info.get("reason") or "no discrete GPU"
-    return telemetry_ssh(host)
+    backend = info.get("backend") or ""
+    if backend == "nvidia":
+        return nvidia_telemetry()
+    if backend == "tegra":
+        return tegra_telemetry_local()
+    if backend == "amd":
+        return amd_telemetry()
+    return {}, info.get("reason") or "no discrete GPU"
 
 
 # Keep the old name so existing unit tests that patch telemetry() still hit
@@ -594,17 +709,19 @@ def telemetry_remote(host: str) -> tuple[dict, str]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--threshold", type=float, default=8.0)
-    parser.add_argument("--url", default=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"))
-    parser.add_argument("--host", default=os.environ.get("BURNBAR_LOCAL_HOST", "localhost"))
+    parser.add_argument("--url", default=os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434")
+    parser.add_argument("--host", default=os.environ.get("BURNBAR_LOCAL_HOST") or "localhost")
     parser.add_argument("--discover", action="store_true",
                         help="Print whether a compute GPU exists and exit. No Ollama call.")
     args = parser.parse_args()
     try:
         host = ssh_host(args.host)
     except ValueError as error:
+        msg = bounded_text(error, MAX_ERROR_LENGTH)
         print(json.dumps({"hasGpu": False, "online": False, "active": False, "load": 0,
                           "modelCount": 0, "model": "", "backend": "none",
-                          "error": bounded_text(error, MAX_ERROR_LENGTH)}))
+                          "where": "none", "gpuName": "",
+                          "reason": msg, "error": msg}))
         return 0
 
     gpu_info = discover_gpu(host)
@@ -621,7 +738,7 @@ def main() -> int:
 
     try:
         models = ollama_models(args.url)
-    except (OSError, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
+    except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
         print(json.dumps({"online": False, "active": False, "load": 0, "modelCount": 0,
                           "model": "", "backend": gpu_info.get("backend") or "none",
                           "hasGpu": True, "gpuName": gpu_info.get("gpuName") or "",

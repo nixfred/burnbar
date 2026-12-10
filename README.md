@@ -1,11 +1,11 @@
 # Burn Bar
 
 An Omarchy bar widget for everyone paying for more than one AI subscription. It
-reads what **this machine actually uses** (Claude, Codex, Grok, Kimi, and local
-Ollama when a compute GPU is present) and turns it into one live thermal strip
-in the bar, plus a click-to-open cockpit. Since 2.1 it does not stop at data: it
-tells you **what to do**. Which sub has budget in the bank, which one needs a
-rest and until when, and which one to reach for next.
+reads what **this machine actually uses** (Claude, Codex, Grok, Kimi, Zcode,
+Google Antigravity, and local or shared Ollama when present) and turns it into
+one live thermal strip in the bar, plus a click-to-open cockpit. Since 2.1 it
+does not stop at data: it tells you **what to do**. Which sub has budget in the
+bank, which one needs a rest and until when, and which one to reach for next.
 
 ![The Burn Bar cockpit: a guidance banner, then one card per subscription](docs/img/cockpit.png)
 
@@ -86,8 +86,10 @@ omarchy plugin remove nixfred.burnbar     # take it out again
 ```
 
 Requirements: a stock Omarchy install. `python3` is already there. Burn Bar
-detects which AIs you use from their transcripts (`~/.claude/projects`,
-`~/.codex/sessions`, `~/.grok/sessions`) and only draws those lanes. No
+detects which AIs you use from their transcripts and usage records
+(`~/.claude/projects`, `~/.codex/sessions`, `~/.grok/sessions`,
+`~/.zcode/cli/rollout`, `~/.gemini/antigravity-cli/brain`, and
+`~/.local/state/omarchy/agents/usage/agy.json`) and only draws those lanes. No
 Codex? That lane is omitted, not left cold. The local GPU lane appears only
 when a **compute GPU** is detected: NVIDIA, AMD, or a Jetson. Intel
 integrated graphics does not count. Default Ollama is this machine
@@ -97,10 +99,11 @@ without a prompt and `./nano/install.sh` run once for the token meter.
 Horizontal bars only: the strip lays its lanes across the bar's length and
 does not rotate for a left or right bar.
 
-Read [SECURITY.md](SECURITY.md) before installing. Burn Bar opens your Claude
-and Codex transcripts to count tokens. It keeps numbers, model names and
-message ids from them, never text, and it triggers Omarchy's own usage
-collectors, which contact your providers with the sign-ins you already have.
+Read [SECURITY.md](SECURITY.md) before installing. Burn Bar opens your local AI
+coding transcripts (Claude, Codex, Grok, Zcode, and Antigravity) to count
+tokens. It keeps numbers, model names and opaque message/request ids from them,
+never text, and it triggers Omarchy's own usage collectors, which contact your
+providers with the sign-ins you already have.
 
 Local AMD telemetry reads available `amdgpu` DRM/sysfs counters for
 device-wide GPU utilisation, temperature, clock and power. Unsupported
@@ -131,13 +134,16 @@ chip shows it is the only thing on the strip or in the cockpit that pulses.
 
 
 ```
-CLAUDE ◄── time ──┤ now ├── time ──► CODEX  │  GROK ──►  ║  NANO ──► seconds
+AGY │ CLAUDE ◄── time ──┤ now ├── time ──► CODEX │ GROK │ KIMI │ ZCODE ║ LOCAL ──► seconds
 ```
 
-Claude burns on the left, Codex on the right, Grok after Codex, and the newest bucket for the mirrored pair
-sits against the centre divider, so the divider is always "now" and time
-radiates outward. The two agents read as one instrument instead of two widgets
-that happen to be adjacent.
+Lanes only appear for AIs present on this machine. Claude burns on the left and
+Codex on the right, with the newest bucket for the mirrored pair sitting against
+the centre divider so the divider is always "now" and time radiates outward.
+Additional lanes (Antigravity, Grok, Kimi, and Zcode) ride alongside as narrow
+bands when present, or take a primary side if Claude or Codex is absent. The
+agents read as one instrument instead of separate widgets that happen to be
+adjacent.
 
 Colour carries the token count, on a ramp that runs cold ember → agent colour →
 amber → white-hot. Both agents converge on the same white at the top, because a
@@ -222,13 +228,16 @@ bites.
 
 ## The cockpit
 
-Left click the strip. A guidance banner, then one card per subscription, side
-by side at equal width. The panel never scrolls and never clips: it measures the
-screen it opens on and tightens itself (shorter graphs, closer rows, a one-line
-footer) on a 1080p laptop, and tightens again if a plan with many quota windows
-still would not fit. A subscription that is not ticked in SETUP has no card, and
-one that burned nothing in the window folds its burn half down to a single line.
-The local GPU is a card like the rest.
+Left click the strip. A guidance banner, then one card per subscription, laid
+out at equal width (wrapping cleanly into two rows when more than five cards are
+shown or when the screen is narrow). The panel never scrolls at page level and
+never clips: it measures the screen it opens on, engages tighter density (shorter
+graphs, closer rows, a one-line footer, and bounded in-place scrollable lists
+for long model or window lists) on shorter screens, and tightens automatically if
+the rendered content still exceeds the room available. A subscription that is not
+ticked in SETUP has no card, and one that burned nothing in the window folds its
+burn half down to a single line. The local GPU and shared Ollama box (`hex`) are
+cards like the rest.
 
 ![Anatomy of a subscription card](docs/img/anatomy.png)
 
@@ -315,29 +324,31 @@ models installed, none warm.
 
 <br clear="right">
 
-**Local column**
+**What the local GPU card shows**
 
-- The box's name and state (NANO · IDLE / INFERENCING / OFFLINE), then the
-  board (`Jetson Orin Nano Super`), backend (`TEGRA`) and Ollama version. If
-  residency answered but ssh did not, this line turns red and says why,
-  never a board full of zeros.
+- The box's name and state (LOCALHOST / NANO · IDLE / INFERENCING / OFFLINE),
+  then the GPU name, backend (`CUDA`, `ROCM`, or `TEGRA`), and Ollama version.
+  If residency answered but hardware telemetry or ssh did not, this line turns
+  red and says why, never a board full of zeros.
 - *Local tokens*: how many tokens burned on the Ollama box over the same
   window, with a gauge for the **offload share**: local tokens as a fraction
-  of everything that burned (local + Claude + Codex). Below it, prompt /
-  generated counts and the model that did most of the work. The header, the
-  LOCAL tile, the RATE and TOKEN MIX rows, and the strip's local tooltip all
+  of everything that burned (local + all cloud agents). Below it, prompt /
+  generated counts and the model that did most of the work. The header offload
+  share, the local GPU card's token summary, and the strip's local tooltip all
   carry the same numbers.
-- Six tiles: GPU load with the ollama processes' CPU share, power draw at
-  the barrel jack with the CPU/GPU/CV rail underneath, temperature with a
-  plain-language state, unified memory used of total with the models' share
-  and what is free, GPU clock against its ceiling, and warm-model count with
-  sample age and poll interval.
+- Six telemetry tiles (2×3 in single-row mode, 3×2 when cards wrap): GPU load
+  with the ollama processes' CPU share, power draw with the GPU rail underneath
+  where available, temperature with a plain-language state, memory used of total
+  with the models' share and free headroom, GPU clock against its ceiling, and
+  warm-model count with sample age and poll interval.
 - Load and power traces, one cell per sample: height is intensity, brightness
   is recency. The caption states the span the ring actually covers.
 - *Resident models*: everything Ollama currently holds in memory: parameter
   count, quantisation, family, the VRAM each one actually occupies, context
-  length, and "evicts in", read from Ollama's own `expires_at`. Long lists
-  cap at six rows with a "+ N more" line; so does Claude-by-model.
+  length, and "evicts in" (or "pinned"), read from Ollama's own `expires_at`.
+  Long lists scroll in place inside a bounded density-aware box so they never
+  push the footer off screen; subscription cards likewise show up to four models
+  under **BY MODEL** (bounded in place when cards wrap).
 - *Model control*: pick any installed model and **Load & keep warm**
   (`keep_alive: -1`) or **Unload** (`keep_alive: 0`) without leaving the bar.
   A load first drops the box's page cache over ssh (see "On nano" below);
@@ -394,10 +405,22 @@ live:
   Upgrading from the earlier Zcode cache rebuilds this lane from disk;
   already-deleted legacy rollouts cannot recover their full IDs and are dropped.
 
+- **Kimi**: runs through Claude Code transcripts, separated from Claude by
+  model id (`kimi-*`). When `KIMI_API_KEY` is set (in the environment or
+  `~/.env`), `bin/burnbar-collect` fetches quota windows from `/usages` about
+  every four minutes and plan tier plus owner identity from `/me` about twice
+  a day (with a 5-minute backoff on empty or failed responses).
+- **Antigravity (`agy`)**: `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`
+  (`AGY_DIR` overrides `~/.gemini/antigravity-cli`). Live plan limits, tier, and
+  signed-in account label come from `~/.local/state/omarchy/agents/usage/agy.json`
+  maintained by `omarchy-agent-usage-agy`. Google AI Ultra exposes only a
+  5-hour session window, so Antigravity keeps that window visible even when
+  5-hour windows are hidden for other plans.
 - **Limits**: read straight off the records `omarchy-agent-usage-update` keeps
   in `~/.local/state/omarchy/agents/usage/`. Burn Bar keeps those records
-  fresh itself by running `omarchy-agent-usage-update --limits-only claude
-  codex` every `limitsRefreshSec` seconds and whenever you open the panel,
+  fresh itself by running `omarchy-agent-usage-update --limits-only` for
+  whichever of `claude`, `codex`, and `agy` are present every
+  `limitsRefreshSec` seconds and whenever you open the panel,
   because nothing else guarantees they are: 1.3.0 presented an 8-hour-old
   record with every Claude limit at 0% as live. The time each figure was
   *measured* travels with it, read from Omarchy's probe cache, which only a
@@ -548,35 +571,38 @@ Version 1.0 shipped its collector on bun and rendered nothing on a stock
 install, silently. That is why 1.1 exists.
 
 If the collector cannot run, the strip turns solid red and the tooltip says why.
-A wedged run is killed by a 30-second watchdog. It never fails silently.
+A wedged run is killed by a 75-second watchdog. It never fails silently.
 
 ## Privacy
 
-Burn Bar reads your Claude and Codex transcripts to count tokens. From them it
-keeps timestamps, token counts, model names and Claude's opaque message ids,
-plus the transcript paths it uses as cache keys, never prompt or reply text.
-Its own network traffic is to the Ollama box, and only when a compute GPU
-was detected: HTTP to `ollamaUrl` (default `http://127.0.0.1:11434`) to read
-and control models, and ssh to `localHost` when that host is not this
-machine, to read sysfs, the meter's journal and, on a load, to drop the
-page cache. The meter on that box logs one line per request, path,
-model, status, two token counts, latency and the client address, and never
-the prompt or the reply.
+Burn Bar reads your Claude, Codex, Grok, Zcode, and Antigravity transcripts
+(plus the Grok Bot desktop app store when present) to count tokens and read
+Grok billing snapshots. From them it keeps timestamps, token counts, model names
+and opaque message/request ids, plus the transcript paths it uses as cache keys,
+never prompt or reply text. Its own network traffic goes only where configured:
+HTTP to `ollamaUrl` (default `http://127.0.0.1:11434`) and `ssh` to `localHost`
+when a compute GPU was detected and `localHost` is another machine; HTTPS to
+Kimi's API (`/me` and `/usages`) when `KIMI_API_KEY` is set; and HTTP to
+`hexUrl` (`/api/ps`, `/api/tags`, `/api/version`, `/_meter/usage`) when
+`hexUrl` is set. The meter on an Ollama box logs one line per request: path,
+model, status, two token counts, latency and client address, never prompts or
+replies.
 
 Each card also names the account it is reading (an email, else a name), for
-anyone who runs more than one subscription. That comes from the login file each
-tool already keeps: the `oauthAccount` block of `~/.claude.json`, the ChatGPT
-identity in `~/.codex/auth.json`, `$GROK_HOME/auth.json`, and the owner of the
-Kimi key that Kimi's own `/me` call returns. Those files also hold the tokens
-that grant access; Burn Bar takes the one display field and drops the rest, and
-the tests fail if any token reaches its output. The **Account names** switch in
-SETUP hides it. It shows the default config of each tool, not a profile chosen
-with an environment variable.
+anyone who runs more than one subscription. That comes from the login file or
+usage record each tool already keeps: the `oauthAccount` block of
+`~/.claude.json`, the ChatGPT identity in `~/.codex/auth.json`,
+`$GROK_HOME/auth.json`, `~/.local/state/omarchy/agents/usage/agy.json`, and the
+owner of the Kimi key that Kimi's own `/me` call returns. Those login files also
+hold the tokens that grant access; Burn Bar takes the one display field and
+drops the rest, and the tests fail if any token reaches its output. The
+**Account names** switch in SETUP hides it. It shows the default config of each
+tool, not a profile chosen with an environment variable.
 
-It also runs Omarchy's own usage collectors every few minutes to keep the plan
-limits fresh. Those are Omarchy's, not Burn Bar's, and the Claude one contacts
-Anthropic's usage endpoint with the sign-in Claude Code already saved; Burn
-Bar never touches that credential itself. So "nothing leaves the machine" is
+It also runs Omarchy's own usage collectors (`claude`, `codex`, `agy`) every
+few minutes to keep the plan limits fresh. Those are Omarchy's, not Burn Bar's,
+and they contact your providers with the sign-ins each tool already saved; Burn
+Bar never touches those credentials itself. So "nothing leaves the machine" is
 not a claim this README makes. Read [SECURITY.md](SECURITY.md) for the full
 list before installing.
 
@@ -589,26 +615,29 @@ Set from the Omarchy plugin settings UI, or in `shell.json`.
 | `look` | `strip` | What sits in the bar: `strip`, or `flames` for one flame per pace state (see Pace flames) |
 | `width` | 150 | Minimum width in px: the floor the strip grows from, or its fixed width with `stretch` off (raised automatically if too narrow for the configured cells) |
 | `stretch` | false | Fill the free room between the strip and the next section of the bar. Off means a fixed size |
-| `lanes` | `""` | Comma list of subscriptions to show (`claude,codex,grok,kimi`). Empty means every lane this machine knows |
+| `lanes` | `""` | Comma list of lanes to show (`agy,claude,codex,grok,kimi,zcode,local`). Empty means every lane this machine knows |
 | `hero` | `budget` | Card headline: `budget` or `tokens` |
 | `glow` | `pace` | What lights a card up: `pace`, `burn`, `spent`, `stop` or `off` |
-| `showSession` | false | Always list 5-hour session windows on the cards. Off, Claude's still appears on its card and the strip while it is the one about to run out |
+| `showSession` | false | Always list 5-hour session windows on the cards. Off, Claude's still appears on its card and the strip while it is the one about to run out (and Antigravity keeps its 5-hour window when no weekly window exists) |
 | `advice` | true | With two or more subscriptions, name the one to use next on the strip when nothing is over pace. The local GPU is never suggested |
 | `showAccounts` | true | Name the login each subscription is signed in to, on its card and in its tooltip. Turn it off before a screen share |
+| `maxPerLane` | 10 | Physical ceiling per visible lane in tenths of an inch (2–40; `10` = 1 inch per lane). Still shrinks when the bar is crowded; floor always wins |
 | `maxWidth` | 2400 | Ceiling for the fill, px |
 | `stretchGap` | 14 | Breathing room kept between the strip and the neighbour it grows towards, px |
 | `bars` | 12 | Cells per cloud agent (the collector makes exactly this many buckets) |
 | `windowMinutes` | 360 | How far back the cloud lanes and the cockpit chart reach |
 | `refreshIntervalSec` | 5 | Collector cadence |
-| `limitsRefreshSec` | 300 | How often Omarchy's usage collectors are asked for fresh plan limits (60–3600) |
-| `showGauges` | true | Weekly quota columns bookending the cloud lanes |
-| `showLocal` | true | Allow the local intelligence lane. It still stays hidden until a compute GPU is detected |
+| `limitsRefreshSec` | 300 | How often Omarchy's usage collectors are asked for fresh Claude, Codex, and Antigravity plan limits (60–3600) |
+| `showGauges` | true | Weekly/monthly quota columns beside the cloud lanes |
+| `showLocal` | true | Allow the local intelligence lane. It still stays hidden until a compute GPU is detected (or when `ollamaUrl` points at the same box as `hexUrl`) |
 | `localCells` | 9 | Cells in the local lane (= length of the sample ring) |
 | `localRefreshMs` | 2500 | Poll interval for the Ollama box (1000–10000). Ignored when no GPU is detected |
 | `localThreshold` | 8 | Load above this counts as actively inferencing |
 | `ollamaUrl` | `http://127.0.0.1:11434` | Where Ollama answers. Set to `http://nano:11434` for a Jetson |
 | `localHost` | `localhost` | `localhost` for a GPU on this machine, or an ssh alias of another box |
 | `meterUnit` | `ollama-meter` | The unit on that box whose journal carries one line per request |
+| `hexUrl` | `""` | Shared Ollama box URL reached over HTTP (e.g. `http://hex:11434`). Empty disables network probes for the shared box |
+| `themeColors` | true | Take each lane's hue from the active Omarchy theme; off pins the built-in colour ramp |
 | `emberFlicker` | true | Live flicker on hot cells |
 | `sparks` | true | Rising embers while anything is burning |
 

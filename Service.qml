@@ -11,6 +11,16 @@ Item {
   id: root
 
   property var settings: ({})
+  // BarWidget syncs plugin settings after binding to the service; gate startup
+  // timers on this flag (with a 500ms standalone fallback) so the first run
+  // never fires against default settings before real settings arrive.
+  property bool settingsSynced: false
+  Timer {
+    interval: 500
+    running: !root.settingsSynced
+    repeat: false
+    onTriggered: root.settingsSynced = true
+  }
 
   property var buckets: []
   property real claudeTotal: 0
@@ -333,6 +343,7 @@ Item {
   // A record older than three refresh intervals (never under 15 min) is stale.
   readonly property int limitsStaleMs: Math.max(900, 3 * limitsRefreshSec) * 1000
   readonly property int windowMinutes: boundedInt("windowMinutes", 360, 30, 1440)
+  onWindowMinutesChanged: if (settingsSynced) collect()
   // Must match BarWidget.cellCount exactly: the widget draws one cell per
   // bucket, so a mismatch makes the strip cover less time than it claims.
   // The strip asks for one bucket per cell it can actually draw at its
@@ -341,31 +352,109 @@ Item {
   readonly property int bucketCount: requestedBuckets > 0
     ? Math.max(6, Math.min(240, requestedBuckets))
     : boundedInt("bars", 12, 6, 240)
-  onBucketCountChanged: collect()
+  onBucketCountChanged: if (settingsSynced) collect()
 
   readonly property int localRefreshMs: boundedInt("localRefreshMs", 2500, 1000, 10000)
   // Where Ollama answers, the ssh alias of the box it runs on, and the
   // ollama-meter unit there whose journal carries one line per request.
   readonly property string ollamaUrl: String(setting("ollamaUrl", "http://127.0.0.1:11434") || "http://127.0.0.1:11434").slice(0, 256)
+  onOllamaUrlChanged: if (settingsSynced && localEnabled) discoverGpu()
   readonly property string localHost: String(setting("localHost", "localhost") || "localhost").slice(0, 128)
+  onLocalHostChanged: if (settingsSynced && localEnabled) discoverGpu()
   readonly property string meterUnit: String(setting("meterUnit", "ollama-meter") || "ollama-meter").slice(0, 64)
+  onMeterUnitChanged: if (settingsSynced && localEnabled && hasComputeGpu) collect()
   // A shared Ollama box reached over HTTP (hex). Empty = Burn Bar still counts
   // its tokens from the ledger but never touches the network for it.
   readonly property string hexUrl: String(setting("hexUrl", "") || "").trim().slice(0, 256)
+  onHexUrlChanged: if (settingsSynced) collect()
   // Normalize an HTTP(S) URL for identity comparison so pointing both ollamaUrl
   // and hexUrl at the same shared box merges them into the single HEX card
-  // instead of tracking and polling the same box twice.
-  function normUrl(u) { return String(u || "").trim().replace(/\/+$/, "").toLowerCase() }
-  readonly property bool sameBoxAsHex: hexUrl !== "" && normUrl(hexUrl) === normUrl(ollamaUrl)
+  // instead of tracking and polling the same box twice. hexUrl must carry an
+  // explicit http(s):// scheme (matching burnbar-collect); ollamaUrl accepts a
+  // scheme-less host[:port] with implicit http:// (matching burnbar-local-status).
+  function normUrl(u, allowImplicitHttp) {
+    var s = String(u || "").trim()
+    if (s === "" || /\s/.test(s)) return ""
+    if (s.indexOf("://") < 0) {
+      if (!allowImplicitHttp || /^https?:/i.test(s)) return ""
+      s = "http://" + s
+    }
+    var m = /^(https?):\/\/([^/?#]+)(\/[^?#]*)?([?#].*)?$/i.exec(s)
+    if (!m) return ""
+    var scheme = m[1].toLowerCase()
+    var authority = m[2]
+    var path = (m[3] || "").toLowerCase().replace(/\/+$/, "")
+    var tail = m[4] || ""
+    var userinfo = ""
+    var at = authority.lastIndexOf("@")
+    if (at >= 0) {
+      userinfo = authority.slice(0, at + 1)
+      authority = authority.slice(at + 1)
+    }
+    var host = ""
+    var port = ""
+    if (authority.charAt(0) === "[") {
+      var rb = authority.indexOf("]")
+      if (rb < 0) return ""
+      host = authority.slice(1, rb).toLowerCase()
+      var rest = authority.slice(rb + 1)
+      if (rest !== "" && rest !== ":") {
+        if (!/^:\d+$/.test(rest)) return ""
+        var bp = parseInt(rest.slice(1), 10)
+        if (!isFinite(bp) || bp < 1 || bp > 65535) return ""
+        port = String(bp)
+      }
+    } else if (authority.toLowerCase() === "::1") {
+      host = "::1"
+    } else {
+      var colon = authority.indexOf(":")
+      if (colon >= 0) {
+        if (authority.indexOf(":", colon + 1) >= 0) return ""
+        host = authority.slice(0, colon).toLowerCase()
+        var rawPort = authority.slice(colon + 1)
+        if (rawPort !== "") {
+          if (!/^\d+$/.test(rawPort)) return ""
+          var p = parseInt(rawPort, 10)
+          if (!isFinite(p) || p < 1 || p > 65535) return ""
+          port = String(p)
+        }
+      } else {
+        host = authority.toLowerCase()
+      }
+    }
+    host = host.replace(/\.+$/, "")
+    if (host === "") return ""
+    if (host === "127.0.0.1" || host === "::1") host = "localhost"
+    if ((scheme === "http" && port === "80") || (scheme === "https" && port === "443")) port = ""
+    var hostOut = host.indexOf(":") >= 0 ? "[" + host + "]" : host
+    return scheme + "://" + userinfo + hostOut + (port !== "" ? ":" + port : "") + path + tail
+  }
+  readonly property bool sameBoxAsHex: {
+    var h = normUrl(hexUrl, false)
+    return h !== "" && h === normUrl(ollamaUrl, true)
+  }
   readonly property bool localEnabled: setting("showLocal", true) !== false && !sameBoxAsHex
   onLocalEnabledChanged: {
     if (!localEnabled) {
+      localWatchdog.stop()
+      localKillTimer.stop()
+      gpuDiscoverWatchdog.stop()
+      gpuDiscoverKillTimer.stop()
+      if (gpuDiscover.running) {
+        gpuDiscover.signal(15)
+        gpuDiscoverKillTimer.restart()
+      }
+      if (localProbe.running) {
+        localProbe.signal(15)
+        localKillTimer.restart()
+      }
       hasComputeGpu = false
       hasComputeGpuChecked = true
       computeGpuReason = sameBoxAsHex ? "tracked by hex card" : "local lane disabled"
       clearLocalTelemetry(computeGpuReason)
       localReady = true
-    } else {
+      if (root.settingsSynced) root.collect()
+    } else if (root.settingsSynced) {
       discoverGpu()
     }
   }
@@ -377,12 +466,12 @@ Item {
   readonly property int localCells: boundedInt("localCells", 9, 4, 20)
 
   // Latest (right-most in time) bucket per agent, what "now" is burning.
-  readonly property real claudeLatest: buckets.length ? Number(buckets[buckets.length - 1].claude || 0) : 0
-  readonly property real codexLatest: buckets.length ? Number(buckets[buckets.length - 1].codex || 0) : 0
-  readonly property real grokLatest: buckets.length ? Number(buckets[buckets.length - 1].grok || 0) : 0
-  readonly property real kimiLatest: buckets.length ? Number(buckets[buckets.length - 1].kimi || 0) : 0
-  readonly property real zcodeLatest: buckets.length ? Number(buckets[buckets.length - 1].zcode || 0) : 0
-  readonly property real agyLatest: buckets.length ? Number(buckets[buckets.length - 1].agy || 0) : 0
+  readonly property real claudeLatest: buckets.length ? num(buckets[buckets.length - 1].claude) : 0
+  readonly property real codexLatest: buckets.length ? num(buckets[buckets.length - 1].codex) : 0
+  readonly property real grokLatest: buckets.length ? num(buckets[buckets.length - 1].grok) : 0
+  readonly property real kimiLatest: buckets.length ? num(buckets[buckets.length - 1].kimi) : 0
+  readonly property real zcodeLatest: buckets.length ? num(buckets[buckets.length - 1].zcode) : 0
+  readonly property real agyLatest: buckets.length ? num(buckets[buckets.length - 1].agy) : 0
 
   // Re-evaluated every 30s so a record ages into "stale" and a window rolls
   // into "expired" without waiting for a new sample to arrive.
@@ -466,7 +555,8 @@ Item {
   readonly property var grokWeeklyPace: limitPace(grokLimits, "weekly", grokLimitsMeasuredAt, grokLimitsLive)
   readonly property var kimiMonthlyPace: limitPace(kimiLimits, "monthly (total)", kimiLimitsMeasuredAt, kimiLimitsLive)
   readonly property var agyWeeklyPace: limitPace(agyLimits, "weekly", agyLimitsMeasuredAt, agyLimitsLive)
-  readonly property var agyQuotaPace: agyWeeklyPace || limitPace(agyLimits, "session", agyLimitsMeasuredAt, agyLimitsLive)
+  readonly property var agyQuotaPace: agyWeekly >= 0
+    ? agyWeeklyPace : limitPace(agyLimits, "session", agyLimitsMeasuredAt, agyLimitsLive)
 
   // A collect() asked for while one is running is not dropped: the limits
   // refresh asks for one the moment it lands, and that ask must survive an
@@ -477,6 +567,9 @@ Item {
     if (collector.running) { root.collectPending = true; return }
     root.collectPending = false
     collector.launched = false
+    collector.runStderr = ""
+    collector.timedOut = false
+    collectorKillTimer.stop()
     var hexArgs = root.hexUrl !== "" ? ["--hex-url", root.hexUrl] : []
     collector.command = (root.localEnabled && root.hasComputeGpu
       ? ["python3", root.collectorPath,
@@ -495,6 +588,8 @@ Item {
   Process {
     id: collector
     property bool launched: false
+    property string runStderr: ""
+    property bool timedOut: false
     onStarted: launched = true
     // Quickshell never emits exited() for a command that could not start (no
     // python3, say): running just flips back to false. Verified on 0.3.1.
@@ -503,17 +598,24 @@ Item {
     onRunningChanged: {
       if (running || launched) return
       watchdog.stop()
+      collectorKillTimer.stop()
       root.lastError = "python3 not found: Burn Bar needs it to read agent usage"
       root.collectorBroken = true
     }
     stderr: SplitParser {
-      onRead: data => { if (String(data).trim() !== "") root.lastError = String(data).slice(0, 240) }
+      onRead: data => {
+        var line = String(data).trim()
+        if (line !== "") collector.runStderr = line.slice(0, 240)
+      }
     }
     onExited: function(code) {
       watchdog.stop()
+      collectorKillTimer.stop()
       root.lastCollectOk = code === 0
       if (code !== 0) {
-        root.lastError = root.lastError || ("collector exited " + code)
+        root.lastError = collector.timedOut
+          ? "collector timed out"
+          : (collector.runStderr || ("collector exited " + code))
         root.collectorBroken = true
       }
       // The fault is cleared by apply(), once a snapshot has actually been
@@ -536,9 +638,23 @@ Item {
     onTriggered: {
       if (collector.running) {
         console.warn("burnbar: collector exceeded 75s, killing")
+        collector.timedOut = true
         collector.signal(15)
+        collectorKillTimer.restart()
         root.lastError = "collector timed out"
         root.collectorBroken = true
+      }
+    }
+  }
+
+  Timer {
+    id: collectorKillTimer
+    interval: 3000
+    repeat: false
+    onTriggered: {
+      if (collector.running) {
+        console.warn("burnbar: collector ignored SIGTERM, sending SIGKILL")
+        collector.signal(9)
       }
     }
   }
@@ -559,6 +675,7 @@ Item {
   }
 
   function num(v) {
+    if (typeof v === "boolean") return 0
     var n = Number(v)
     return isFinite(n) ? n : 0
   }
@@ -578,14 +695,23 @@ Item {
       fault("History file has no buckets")
       return
     }
+    var optBucketFields = ["grok", "kimi", "zcode", "agy", "local", "hex", "hexGb"]
     for (var i = 0; i < parsed.buckets.length; i++) {
       var bk = parsed.buckets[i]
-      if (!bk || typeof bk !== "object" || !isFinite(Number(bk.t))
-          || !isFinite(Number(bk.claude)) || !isFinite(Number(bk.codex))
-          || (bk.grok !== undefined && bk.grok !== null && !isFinite(Number(bk.grok)))
-          || (bk.agy !== undefined && bk.agy !== null && !isFinite(Number(bk.agy)))) {
+      if (!bk || typeof bk !== "object"
+          || bk.t === null || typeof bk.t === "boolean" || typeof bk.t === "object" || !isFinite(Number(bk.t))
+          || bk.claude === null || typeof bk.claude === "boolean" || typeof bk.claude === "object" || !isFinite(Number(bk.claude))
+          || bk.codex === null || typeof bk.codex === "boolean" || typeof bk.codex === "object" || !isFinite(Number(bk.codex))) {
         fault("History file has a malformed bucket")
         return
+      }
+      for (var j = 0; j < optBucketFields.length; j++) {
+        var fv = bk[optBucketFields[j]]
+        if (fv !== undefined && fv !== null
+            && (typeof fv === "boolean" || typeof fv === "object" || !isFinite(Number(fv)))) {
+          fault("History file has a malformed bucket")
+          return
+        }
       }
     }
     var c = parsed.claude
@@ -794,7 +920,7 @@ Item {
     // live value resets toward zero, so compare against 0 for the new bucket
     // instead of the previous bucket's total, otherwise the first burn of
     // every bucket is silently swallowed.
-    var latestT = root.buckets.length ? Number(root.buckets[root.buckets.length - 1].t || 0) : 0
+    var latestT = root.buckets.length ? num(root.buckets[root.buckets.length - 1].t) : 0
     var rolled = latestT !== root.lastBucketT
     if (rolled) {
       root.lastClaudeLatest = 0
@@ -821,7 +947,7 @@ Item {
 
   Timer {
     interval: root.intervalSec * 1000
-    running: true
+    running: root.settingsSynced
     repeat: true
     triggeredOnStart: true
     onTriggered: root.collect()
@@ -850,6 +976,7 @@ Item {
     }
     root.limitsEverTried = true
     limitsRefresher.launched = false
+    limitsKillTimer.stop()
     var cmd = "omarchy-agent-usage-update --limits-only " + agents.join(" ") + "; rc=$?"
     if (agents.indexOf("agy") >= 0) {
       cmd += "; if [ -x /usr/share/omarchy/bin/omarchy-agent-usage-agy ] && [ ! -x \"${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-agent-usage-agy\" ]; then "
@@ -857,8 +984,8 @@ Item {
     }
     cmd += "; exit $rc"
     limitsRefresher.command = ["bash", "-c",
-      "setsid bash -c " + JSON.stringify(cmd) + " & p=$!; "
-      + "trap 'kill -TERM -- -$p 2>/dev/null; exit 143' TERM INT; wait $p"]
+      "setsid bash -c \"$1\" & p=$!; trap 'kill -TERM -- -$p 2>/dev/null; exit 143' TERM INT; wait $p",
+      "_", cmd]
     limitsRefresher.running = true
     limitsWatchdog.restart()
   }
@@ -875,6 +1002,7 @@ Item {
       if (running || launched) return
       // bash itself could not start. Nothing sane is left to try this session.
       limitsWatchdog.stop()
+      limitsKillTimer.stop()
       root.limitsRefreshUnavailable = true
       console.warn("burnbar: could not start the plan-limit refresh; limits will not refresh")
     }
@@ -883,6 +1011,7 @@ Item {
     }
     onExited: function(code) {
       limitsWatchdog.stop()
+      limitsKillTimer.stop()
       if (code === 127) {
         // Not an Omarchy box, or its bin dir is off PATH. Stop asking; the
         // panel shows the record's age instead of a retry every cycle.
@@ -904,13 +1033,26 @@ Item {
       if (limitsRefresher.running) {
         console.warn("burnbar: usage-update exceeded 60s, killing")
         limitsRefresher.signal(15)
+        limitsKillTimer.restart()
+      }
+    }
+  }
+
+  Timer {
+    id: limitsKillTimer
+    interval: 3000
+    repeat: false
+    onTriggered: {
+      if (limitsRefresher.running) {
+        console.warn("burnbar: usage-update ignored SIGTERM, sending SIGKILL")
+        limitsRefresher.signal(9)
       }
     }
   }
 
   Timer {
     interval: root.limitsRefreshSec * 1000
-    running: true
+    running: root.settingsSynced
     repeat: true
     triggeredOnStart: true
     onTriggered: root.refreshLimits()
@@ -924,6 +1066,13 @@ Item {
     if (!root.localEnabled || !root.hasComputeGpu) return
     if (localProbe.running) return
     localProbe.launched = false
+    localProbe.timedOut = false
+    localProbe.exited = false
+    localProbe.exitCode = 0
+    localProbe.streamDone = false
+    localProbe.stdoutBuf = ""
+    localProbe.settled = false
+    localKillTimer.stop()
     localProbe.running = true
     localWatchdog.restart()
   }
@@ -939,12 +1088,21 @@ Item {
     }
     if (gpuDiscover.running) return
     gpuDiscover.launched = false
+    gpuDiscover.timedOut = false
+    gpuDiscover.exited = false
+    gpuDiscover.exitCode = 0
+    gpuDiscover.streamDone = false
+    gpuDiscover.stdoutBuf = ""
+    gpuDiscover.settled = false
+    gpuDiscoverKillTimer.stop()
     gpuDiscover.command = ["python3", root.localStatusPath, "--discover",
       "--url", root.ollamaUrl, "--host", root.localHost]
     gpuDiscover.running = true
+    gpuDiscoverWatchdog.restart()
   }
 
   function applyGpuDiscover(raw) {
+    if (!root.localEnabled) return
     var data
     try {
       data = JSON.parse(String(raw || ""))
@@ -953,6 +1111,8 @@ Item {
       root.hasComputeGpu = false
       root.hasComputeGpuChecked = true
       root.computeGpuReason = "Unreadable GPU discovery"
+      root.clearLocalTelemetry(root.computeGpuReason)
+      root.localReady = true
       return
     }
     root.hasComputeGpu = data.hasGpu === true
@@ -972,23 +1132,91 @@ Item {
   Process {
     id: gpuDiscover
     property bool launched: false
+    property bool timedOut: false
+    property bool exited: false
+    property int exitCode: 0
+    property bool streamDone: false
+    property string stdoutBuf: ""
+    property bool settled: false
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.applyGpuDiscover(text)
+      onStreamFinished: {
+        gpuDiscover.stdoutBuf = String(text || "")
+        gpuDiscover.streamDone = true
+        gpuDiscover.finishRun()
+      }
+    }
+    function finishRun() {
+      if (settled || !exited) return
+      if (!timedOut && exitCode === 0 && !streamDone) return
+      settled = true
+      if (!root.localEnabled) return
+      if (timedOut) {
+        root.hasComputeGpu = false
+        root.hasComputeGpuChecked = true
+        root.computeGpuReason = "GPU discovery timed out"
+        root.clearLocalTelemetry(root.computeGpuReason)
+        root.localReady = true
+      } else if (exitCode !== 0) {
+        root.hasComputeGpu = false
+        root.hasComputeGpuChecked = true
+        root.computeGpuReason = "GPU discovery exited " + exitCode
+        root.clearLocalTelemetry(root.computeGpuReason)
+        root.localReady = true
+      } else {
+        root.applyGpuDiscover(stdoutBuf)
+      }
     }
     onStarted: launched = true
     onRunningChanged: {
       if (running || launched) return
-      root.hasComputeGpu = false
-      root.hasComputeGpuChecked = true
-      root.computeGpuReason = "python3 not found"
-    }
-    onExited: function(code) {
-      if (code !== 0 && !root.hasComputeGpuChecked) {
+      gpuDiscoverWatchdog.stop()
+      gpuDiscoverKillTimer.stop()
+      if (!root.localEnabled) return
+      if (!settled) {
+        settled = true
         root.hasComputeGpu = false
         root.hasComputeGpuChecked = true
-        root.computeGpuReason = "GPU discovery exited " + code
+        root.computeGpuReason = "python3 not found"
       }
+    }
+    onExited: function(code) {
+      gpuDiscoverWatchdog.stop()
+      gpuDiscoverKillTimer.stop()
+      if (!root.localEnabled) { settled = true; return }
+      exited = true
+      exitCode = code
+      finishRun()
+    }
+  }
+
+  Timer {
+    id: gpuDiscoverWatchdog
+    interval: 15000
+    repeat: false
+    onTriggered: {
+      if (gpuDiscover.running) {
+        gpuDiscover.timedOut = true
+        gpuDiscover.signal(15)
+        gpuDiscoverKillTimer.restart()
+        if (!gpuDiscover.settled && root.localEnabled) {
+          gpuDiscover.settled = true
+          root.hasComputeGpu = false
+          root.hasComputeGpuChecked = true
+          root.computeGpuReason = "GPU discovery timed out"
+          root.clearLocalTelemetry(root.computeGpuReason)
+          root.localReady = true
+        }
+      }
+    }
+  }
+
+  Timer {
+    id: gpuDiscoverKillTimer
+    interval: 3000
+    repeat: false
+    onTriggered: {
+      if (gpuDiscover.running) gpuDiscover.signal(9)
     }
   }
 
@@ -1026,6 +1254,7 @@ Item {
   }
 
   function applyLocal(raw) {
+    if (!root.localEnabled) return
     var data
     try {
       data = JSON.parse(String(raw || ""))
@@ -1036,10 +1265,10 @@ Item {
     }
 
     root.localOnline = data.online === true
-    root.localLoad = Math.max(0, Math.min(100, Number(data.load || 0)))
-    root.localCpu = Math.max(0, Math.min(100, Number(data.cpu || 0)))
-    root.localGpu = Math.max(0, Math.min(100, Number(data.gpu || 0)))
-    root.localModelCount = Number(data.modelCount || 0)
+    root.localLoad = Math.max(0, Math.min(100, num(data.load)))
+    root.localCpu = Math.max(0, Math.min(100, num(data.cpu)))
+    root.localGpu = Math.max(0, Math.min(100, num(data.gpu)))
+    root.localModelCount = Math.max(0, Math.floor(num(data.modelCount)))
     // No resident model, no inference, whatever else is using the GPU.
     root.localActive = root.localOnline && root.localModelCount > 0
       && (data.active === true || root.localLoad >= root.localThreshold)
@@ -1050,16 +1279,16 @@ Item {
     root.localError = String(data.error || "").slice(0, 240)
     root.localVersion = String(data.version || "").slice(0, 32)
     root.localGpuName = String(data.gpuName || "").slice(0, 64)
-    root.localPowerW = Math.max(0, Number(data.powerW || 0))
-    root.localPowerLimitW = Math.max(0, Number(data.powerLimitW || 0))
-    root.localTempC = Math.max(0, Number(data.tempC || 0))
-    root.localVramUsedMb = Math.max(0, Number(data.vramUsedMb || 0))
-    root.localVramTotalMb = Math.max(0, Number(data.vramTotalMb || 0))
-    root.localVramModelsMb = Math.max(0, Number(data.vramModelsMb || 0))
-    root.localClockMhz = Math.max(0, Number(data.clockMhz || 0))
-    root.localClockMaxMhz = Math.max(0, Number(data.clockMaxMhz || 0))
-    root.localFanPct = Math.max(0, Number(data.fanPct || 0))
-    root.localGpuRailW = Math.max(0, Number(data.gpuRailW || 0))
+    root.localPowerW = Math.max(0, num(data.powerW))
+    root.localPowerLimitW = Math.max(0, num(data.powerLimitW))
+    root.localTempC = Math.max(0, num(data.tempC))
+    root.localVramUsedMb = Math.max(0, num(data.vramUsedMb))
+    root.localVramTotalMb = Math.max(0, num(data.vramTotalMb))
+    root.localVramModelsMb = Math.max(0, num(data.vramModelsMb))
+    root.localClockMhz = Math.max(0, num(data.clockMhz))
+    root.localClockMaxMhz = Math.max(0, num(data.clockMaxMhz))
+    root.localFanPct = Math.max(0, num(data.fanPct))
+    root.localGpuRailW = Math.max(0, num(data.gpuRailW))
     root.localTelemetryError = String(data.telemetryError || "").slice(0, 240)
     root.localHostName = String(data.host || "").slice(0, 128)
     if (data.hasGpu === false) {
@@ -1077,41 +1306,75 @@ Item {
   // Newest sample lands at index 0; the widget draws local time flowing
   // rightward away from the core, mirroring how Codex reads.
   function pushLocalSample(value) {
+    var v = num(value)
     var ring = root.localHistory.slice(0, Math.max(0, root.localCells - 1))
-    ring.unshift(Number(value) || 0)
-    var previous = root.localHistory.length ? Number(root.localHistory[0]) : 0
+    ring.unshift(v)
+    var previous = root.localHistory.length ? num(root.localHistory[0]) : 0
     root.localHistory = ring
+    var powerW = num(root.localPowerW)
     var power = root.localPowerHistory.slice(0, Math.max(0, root.localCells - 1))
-    power.unshift(root.localOnline ? root.localPowerW : 0)
+    power.unshift(root.localOnline ? powerW : 0)
     root.localPowerHistory = power
     var when = root.localTimeHistory.slice(0, Math.max(0, root.localCells - 1))
     when.unshift(Date.now())
     root.localTimeHistory = when
-    root.localPeakLoad = Math.max(root.localPeakLoad, Number(value) || 0)
-    root.localPeakPowerW = Math.max(root.localPeakPowerW, root.localPowerW)
+    root.localPeakLoad = Math.max(num(root.localPeakLoad), v)
+    root.localPeakPowerW = Math.max(num(root.localPeakPowerW), powerW)
     // A pulse means the runner just got busier, not merely that it is busy,
     // otherwise a steady 90% load would strobe the widget forever.
-    if (value > previous + 2 && value >= root.localThreshold) root.localPulse++
+    if (v > previous + 2 && v >= root.localThreshold) root.localPulse++
   }
 
   Process {
     id: localProbe
     property bool launched: false
+    property bool timedOut: false
+    property bool exited: false
+    property int exitCode: 0
+    property bool streamDone: false
+    property string stdoutBuf: ""
+    property bool settled: false
     command: ["python3", root.localStatusPath, "--threshold", String(root.localThreshold),
       "--url", root.ollamaUrl, "--host", root.localHost]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.applyLocal(text)
+      onStreamFinished: {
+        localProbe.stdoutBuf = String(text || "")
+        localProbe.streamDone = true
+        localProbe.finishRun()
+      }
+    }
+    function finishRun() {
+      if (settled || !exited) return
+      if (!timedOut && exitCode === 0 && !streamDone) return
+      settled = true
+      if (!root.localEnabled) return
+      if (timedOut) {
+        root.clearLocalTelemetry("local probe timed out")
+      } else if (exitCode !== 0) {
+        root.clearLocalTelemetry("local probe exited " + exitCode)
+      } else {
+        root.applyLocal(stdoutBuf)
+      }
     }
     onStarted: launched = true
     onRunningChanged: {
       if (running || launched) return
       localWatchdog.stop()
-      root.clearLocalTelemetry("python3 not found")
+      localKillTimer.stop()
+      if (!root.localEnabled) return
+      if (!settled) {
+        settled = true
+        root.clearLocalTelemetry("python3 not found")
+      }
     }
     onExited: function(code) {
       localWatchdog.stop()
-      if (code !== 0) root.clearLocalTelemetry("local probe exited " + code)
+      localKillTimer.stop()
+      if (!root.localEnabled) { settled = true; return }
+      exited = true
+      exitCode = code
+      finishRun()
     }
   }
 
@@ -1125,15 +1388,29 @@ Item {
     repeat: false
     onTriggered: {
       if (localProbe.running) {
+        localProbe.timedOut = true
         localProbe.signal(15)
-        root.clearLocalTelemetry("local probe timed out")
+        localKillTimer.restart()
+        if (!localProbe.settled && root.localEnabled) {
+          localProbe.settled = true
+          root.clearLocalTelemetry("local probe timed out")
+        }
       }
     }
   }
 
   Timer {
+    id: localKillTimer
+    interval: 3000
+    repeat: false
+    onTriggered: {
+      if (localProbe.running) localProbe.signal(9)
+    }
+  }
+
+  Timer {
     interval: root.localRefreshMs
-    running: root.localEnabled && root.hasComputeGpu
+    running: root.settingsSynced && root.localEnabled && root.hasComputeGpu
     repeat: true
     triggeredOnStart: true
     onTriggered: root.pollLocal()
@@ -1143,7 +1420,7 @@ Item {
   // without a 2.5s poll on a box that has none.
   Timer {
     interval: 300000
-    running: root.localEnabled
+    running: root.settingsSynced && root.localEnabled
     repeat: true
     triggeredOnStart: true
     onTriggered: root.discoverGpu()

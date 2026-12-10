@@ -129,7 +129,7 @@ class ScriptTests(unittest.TestCase):
         for module in (self.status, self.control):
             with self.subTest(module=module.__name__):
                 self.assertEqual(module.ssh_host(" nano "), "nano")
-                self.assertEqual(module.ssh_host("pi@10.0.0.9"), "pi@10.0.0.9")
+                self.assertEqual(module.ssh_host("user@10.0.0.9"), "user@10.0.0.9")
                 for bad in ("", "-oProxyCommand=x", "na no", "a" * 129, "n\x00o"):
                     with self.assertRaises(ValueError):
                         module.ssh_host(bad)

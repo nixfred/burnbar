@@ -36,17 +36,18 @@ Panel {
 
   // Everything the icon can show, with the current pick marked and each
   // subscription's own verdict beside it, so the menu doubles as a summary.
+  // Kept independent of panel.tick so the SetupRow Repeater does not tear down
+  // and rebuild every second; each row reads paceNote() itself on the tick.
   function viewOptions() {
-    void panel.tick
     var w = panel.widget, s = panel.svc
-    var out = [{ id: "", label: "All lanes", accent: panel.foreground, note: "" }]
-    if (s && s.agyPresent) out.push({ id: "agy", label: "Antigravity", accent: w.agyHot, note: paceNote("agy") })
-    if (s && s.claudePresent) out.push({ id: "claude", label: "Claude", accent: w.claudeHot, note: paceNote("claude") })
-    if (s && s.codexPresent) out.push({ id: "codex", label: "Codex", accent: w.codexHot, note: paceNote("codex") })
-    if (s && s.grokPresent) out.push({ id: "grok", label: "Grok", accent: w.grokHot, note: paceNote("grok") })
-    if (s && s.kimiPresent) out.push({ id: "kimi", label: "Kimi", accent: w.kimiHot, note: paceNote("kimi") })
-    if (s && s.zcodePresent) out.push({ id: "zcode", label: "Zcode", accent: w.zcodeHot, note: paceNote("zcode") })
-    if (s && s.localEnabled && s.hasComputeGpu) out.push({ id: "local", label: "Local GPU", accent: w.localHot, note: "" })
+    var out = [{ id: "", label: "All lanes", accent: panel.foreground }]
+    if (s && s.agyPresent) out.push({ id: "agy", label: "Antigravity", accent: w.agyHot })
+    if (s && s.claudePresent) out.push({ id: "claude", label: "Claude", accent: w.claudeHot })
+    if (s && s.codexPresent) out.push({ id: "codex", label: "Codex", accent: w.codexHot })
+    if (s && s.grokPresent) out.push({ id: "grok", label: "Grok", accent: w.grokHot })
+    if (s && s.kimiPresent) out.push({ id: "kimi", label: "Kimi", accent: w.kimiHot })
+    if (s && s.zcodePresent) out.push({ id: "zcode", label: "Zcode", accent: w.zcodeHot })
+    if (s && s.localEnabled && s.hasComputeGpu) out.push({ id: "local", label: "Local GPU", accent: w.localHot })
     var lanes = w.focusLanes || []
     // With nothing singled out every subscription IS showing, so every box is
     // ticked: a row of empty boxes under a ticked "All" reads as a contradiction.
@@ -59,6 +60,7 @@ Panel {
   // multiplier ("2.0x over"); Fred asked whether 1.0x meant on target, which is
   // the whole case against multipliers. A rest time is something you can act on.
   function paceNote(id) {
+    void panel.tick
     var live = panel.widget.liveFor(id, Date.now())
     if (!live) return ""
     if (live.spent) return "spent until it resets"
@@ -106,7 +108,7 @@ Panel {
   }
 
   FileView {
-    path: String(Qt.resolvedUrl("manifest.json")).replace(/^file:\/\//, "")
+    path: decodeURIComponent(String(Qt.resolvedUrl("manifest.json")).replace(/^file:\/\//, ""))
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
@@ -127,9 +129,12 @@ Panel {
   // not scrolled, so the data simply disappears with nothing to say it has.
   // Five cloud cards with a quota bar each, rather than four without: the row
   // was already tight at 1360 and a bar needs width to read as a bar.
-  // Width follows the cards. One subscription does not need 1500px and five do
-  // not fit in it; fittedContentWidth() still clamps to the screen.
-  readonly property int panelWidth: Style.space(Math.max(860, Math.min(2300, cardCount * 396 + 44)))
+  // Width follows the cards, wrapping into 2 rows once more than 5 cards are
+  // shown so 6-8 cards never crush horizontally; fittedContentWidth() still
+  // clamps to the screen. targetColumns depends only on cardCount to keep
+  // panelWidth -> kpanel.contentWidth -> cardsWrapped strictly acyclic.
+  readonly property int targetColumns: cardCount > 5 ? Math.max(1, Math.ceil(cardCount / 2)) : Math.max(1, cardCount)
+  readonly property int panelWidth: Style.space(Math.max(860, Math.min(2300, targetColumns * 396 + 44)))
   readonly property int columnGap: Style.space(20)
 
   // Relative times ("3m ago", "evicts in 4m") go stale the moment they are
@@ -161,6 +166,8 @@ Panel {
     function onClaudePulseChanged() { if (panel.opened) chartImpact.restart() }
     function onCodexPulseChanged() { if (panel.opened) chartImpact.restart() }
     function onGrokPulseChanged() { if (panel.opened) chartImpact.restart() }
+    function onKimiPulseChanged() { if (panel.opened) chartImpact.restart() }
+    function onZcodePulseChanged() { if (panel.opened) chartImpact.restart() }
     function onAgyPulseChanged() { if (panel.opened) chartImpact.restart() }
   }
 
@@ -181,6 +188,8 @@ Panel {
       squeeze = 0
       // Closing forgets the menu: the next left click is the cockpit again.
       mode = "cockpit"
+      keyCatcher.escHeld = false
+      escRelease.stop()
     }
   }
 
@@ -243,7 +252,7 @@ Panel {
     var p = limit.pace
     var r = Number(p.ratio)
     if (!(r >= 0)) return { text: "", urgent: false }
-    var over = r > 1.0
+    var over = r > 1.05
     // How far ahead or behind is the standing line's job now (banked, or a
     // way back), so this sentence is only what follows from it: how fast you
     // may go, where that ends, and when to stop today.
@@ -369,13 +378,14 @@ Panel {
   // One builder for the note under a plan limit, so the standalone caption and
   // the line under an agent's rows can never disagree about whether a figure is
   // trustworthy. Empty text means the record is healthy and needs no comment.
-  function limitNote(updatedAt, status, help, live, info) {
+  function limitNote(updatedAt, status, help, live, info, agent) {
     void panel.tick
     if (!svc) return { text: "", urgent: false }
+    var usesOmarchyUpdater = agent === "claude" || agent === "codex" || agent === "agy"
     var stale = svc.limitsStale(updatedAt, live)
     var aged = svc.limitsSnapshotAged(updatedAt, live)
     var quiet = !stale && !aged && status === ""
-      && !(svc.limitsRefreshUnavailable && live)
+      && !(svc.limitsRefreshUnavailable && live && usesOmarchyUpdater)
     if (quiet) return { text: "", urgent: false }
     var parts = []
     if (status !== "") parts.push(status)
@@ -385,7 +395,7 @@ Panel {
     if (t > 0) parts.push((aged ? "snapshot measured " : "measured ")
       + Qt.formatDateTime(new Date(t), "ddd h:mm AP") + (stale ? "  ·  stale" : ""))
     else parts.push("no measurement time")
-    if (svc.limitsRefreshUnavailable && live)
+    if (svc.limitsRefreshUnavailable && live && usesOmarchyUpdater)
       parts.push("omarchy-agent-usage-update not found, cannot refresh")
     return { text: parts.join("  ·  "),
              urgent: stale || (status !== "" && info !== true) }
@@ -393,6 +403,7 @@ Panel {
 
   readonly property bool showKimiPlan: showKimi || (svc ? svc.kimiPlanTier !== "" : false)
   readonly property bool showLocal: widget.showLocal
+  onShowLocalChanged: if (showLocal && opened) refreshLocalModels()
   // The box's name, as the user configured it: what the panel calls the
   // lane wherever it used to say "local". Always known, even offline.
   readonly property string boxName: svc ? svc.localHost : "localhost"
@@ -407,9 +418,9 @@ Panel {
     var m = Number(minutes) || 0
     return m === Math.round(m) ? String(Math.round(m)) : m.toFixed(1)
   }
-  // At most this many rows in a list that can grow without bound. The panel
-  // never scrolls; a 30-model install must not push the footer off screen.
-  readonly property int maxRows: 6
+  // Visible rows before an item list scrolls in place. The page itself never
+  // scrolls; density tightens the visible window so a crowded screen never clips.
+  readonly property int maxRows: panel.tight(6, 3, 2)
 
   function splitTotal(split) {
     return Number(split.input || 0) + Number(split.cacheWrite || 0) + Number(split.output || 0)
@@ -445,6 +456,7 @@ Panel {
     if (!panel.showLocal || listProc.running || !svc) return
     listProc.command = ["python3", svc.localControlPath, "--url", svc.ollamaUrl, "--host", svc.localHost, "list"]
     listProc.launched = false
+    listProc.timedOut = false
     listProc.running = true
     listWatchdog.restart()
   }
@@ -455,11 +467,13 @@ Panel {
   }
 
   function runLocalAction(action) {
-    if (localBusy || selectedModel === "" || !svc) return
+    if (localBusy || actionProc.running || selectedModel === "" || !svc) return
     localBusy = true
     localNote = (action === "load" ? "Warming " : "Unloading ") + selectedModel + "…"
-    actionProc.command = ["python3", svc.localControlPath, "--url", svc.ollamaUrl, "--host", svc.localHost, action, selectedModel]
+    actionProc.command = ["python3", svc.localControlPath, "--url", svc.ollamaUrl, "--host", svc.localHost, "--", action, selectedModel]
     actionProc.launched = false
+    actionProc.timedOut = false
+    actionKillTimer.stop()
     actionProc.running = true
     actionWatchdog.restart()
   }
@@ -482,13 +496,17 @@ Panel {
         })
       }
       panel.localOptions = options
+      if (panel.localNote === "Could not read installed models"
+          || panel.localNote === "Model list timed out"
+          || panel.localNote === "python3 not found")
+        panel.localNote = ""
       // Reconcile the selection against every list, not just the first: a
       // model removed outside the panel stayed selected and actionable.
       var stillThere = false
       for (var k = 0; k < options.length; k++) if (options[k].value === panel.selectedModel) stillThere = true
       if (!stillThere) panel.selectedModel = options.length > 0 ? options[0].value : ""
     } catch (e) {
-      panel.localNote = "Could not read installed models"
+      if (!listProc.timedOut) panel.localNote = "Could not read installed models"
     }
   }
 
@@ -498,6 +516,7 @@ Panel {
   Process {
     id: listProc
     property bool launched: false
+    property bool timedOut: false
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: panel.parseLocalModels(text) }
     onStarted: launched = true
     onRunningChanged: if (!running && !launched) { listWatchdog.stop(); panel.localNote = "python3 not found" }
@@ -507,25 +526,33 @@ Panel {
     id: listWatchdog
     interval: 15000
     repeat: false
-    onTriggered: if (listProc.running) { listProc.signal(15); panel.localNote = "Model list timed out" }
+    onTriggered: if (listProc.running) {
+      listProc.timedOut = true
+      listProc.signal(15)
+      panel.localNote = "Model list timed out"
+    }
   }
 
   Process {
     id: actionProc
     property bool launched: false
+    property bool timedOut: false
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         try {
           var result = JSON.parse(String(text || ""))
           panel.localNote = panel.plainText(result.ok ? result.message : result.error, 384)
-        } catch (e) { panel.localNote = "Ollama action failed" }
+        } catch (e) {
+          if (!actionProc.timedOut) panel.localNote = "Ollama action failed"
+        }
       }
     }
     onStarted: launched = true
-    onRunningChanged: if (!running && !launched) { actionWatchdog.stop(); panel.localBusy = false; panel.localNote = "python3 not found" }
+    onRunningChanged: if (!running && !launched) { actionWatchdog.stop(); actionKillTimer.stop(); panel.localBusy = false; panel.localNote = "python3 not found" }
     onExited: {
       actionWatchdog.stop()
+      actionKillTimer.stop()
       panel.localBusy = false
       // Ollama reports a model as resident a beat after the call returns.
       settleTimer.restart()
@@ -537,7 +564,19 @@ Panel {
     id: actionWatchdog
     interval: 180000
     repeat: false
-    onTriggered: if (actionProc.running) { actionProc.signal(15); panel.localNote = "Ollama action timed out after 3 minutes" }
+    onTriggered: if (actionProc.running) {
+      actionProc.timedOut = true
+      actionProc.signal(15)
+      panel.localBusy = false
+      panel.localNote = "Ollama action timed out after 3 minutes"
+      actionKillTimer.restart()
+    }
+  }
+  Timer {
+    id: actionKillTimer
+    interval: 3000
+    repeat: false
+    onTriggered: if (actionProc.running) actionProc.signal(9)
   }
 
   Timer {
@@ -626,16 +665,17 @@ Panel {
     property color accent: panel.foreground
 
     Layout.fillWidth: true
-    implicitHeight: Style.space(66)
+    implicitHeight: Style.space(panel.cardsWrapped ? 44 : panel.tight(66, 56, 48))
     radius: Style.cornerRadius
     color: Util.alpha(tile.accent, 0.07)
     border.width: 1
     border.color: Util.alpha(tile.accent, 0.22)
+    clip: true
 
     ColumnLayout {
       anchors.fill: parent
-      anchors.margins: Style.space(8)
-      spacing: 1
+      anchors.margins: Style.space(panel.tight(8, 6, 4))
+      spacing: panel.density >= 2 ? 0 : 1
       Caption { text: tile.caption; font.bold: true; Layout.fillWidth: true }
       RowLayout {
         Layout.fillWidth: true
@@ -644,12 +684,12 @@ Panel {
           target: tile.value
           format: tile.format
           color: tile.accent
-          font.pixelSize: Style.font.title
+          font.pixelSize: panel.density >= 2 ? Style.font.bodySmall : panel.density === 1 ? Style.font.body : Style.font.title
           font.bold: true
         }
         Caption { text: tile.unit; Layout.alignment: Qt.AlignBaseline; Layout.fillWidth: true }
       }
-      Caption { text: tile.sub; Layout.fillWidth: true }
+      Caption { text: tile.sub; Layout.fillWidth: true; visible: !panel.cardsWrapped && tile.sub !== "" }
       Rectangle {
         Layout.fillWidth: true
         visible: tile.fraction >= 0
@@ -676,7 +716,7 @@ Panel {
     property var samples: []        // newest first
     property real max: 100
     property color accent: panel.foreground
-    spacing: 3
+    spacing: panel.density >= 2 ? 2 : 3
     Layout.fillWidth: true
 
     RowLayout {
@@ -687,7 +727,7 @@ Panel {
     Item {
       id: traceArea
       Layout.fillWidth: true
-      implicitHeight: Style.space(26)
+      implicitHeight: Style.space(panel.tight(26, 20, 16))
       readonly property int n: trace.samples ? trace.samples.length : 0
       readonly property real slot: n > 0 ? width / n : width
       Rectangle {
@@ -796,18 +836,27 @@ Panel {
   // and `squeeze` raises it if the real content still does not fit (a plan with
   // five quota windows, a long model list). It only ever tightens while open,
   // so it cannot oscillate, and it relaxes again on the next open.
+  // Wrap into 2 rows when >5 cards are shown or single-row cards would fall
+  // under 240px wide, and engage tight density automatically so both rows plus
+  // chrome fit inside 1600x1000 logical and 1920x1080 without scrolling or clipping.
+  readonly property bool cardsWrapped: cardCount > 5
+    || (cardCount > 1 && kpanel.contentWidth > 0 && kpanel.contentWidth / Math.max(1, cardCount) < Style.space(240))
+  readonly property int cardColumns: cardsWrapped ? Math.max(1, Math.ceil(cardCount / 2)) : Math.max(1, cardCount)
   readonly property real roomUnits: kpanel.availableCardHeight > 0
     ? (kpanel.availableCardHeight - kpanel.verticalContentInset) / Math.max(0.5, Style.spaceReal(1)) : 9999
   property int squeeze: 0
-  readonly property int density: Math.max(roomUnits >= 960 ? 0 : roomUnits >= 830 ? 1 : 2, squeeze)
+  readonly property int density: cardsWrapped ? 2 : Math.max(roomUnits >= 960 ? 0 : roomUnits >= 830 ? 1 : 2, squeeze)
   function tight(roomy, snug, packed) { return density === 0 ? roomy : density === 1 ? snug : packed }
   Timer {
     id: fitCheck
     interval: 150
     onTriggered: {
-      if (!panel.opened || panel.mode !== "cockpit" || panel.squeeze >= 2) return
-      var room = kpanel.availableCardHeight - kpanel.verticalContentInset
-      if (room > 0 && content.implicitHeight > room) { panel.squeeze++; fitCheck.restart() }
+      if (!panel.opened || panel.mode !== "cockpit" || panel.density >= 2) return
+      var room = Math.min(kpanel.availableCardHeight - kpanel.verticalContentInset, Style.space(960))
+      if (room > 0 && content.implicitHeight > room) {
+        panel.squeeze = Math.min(2, panel.density + 1)
+        fitCheck.restart()
+      }
     }
   }
 
@@ -938,7 +987,7 @@ Panel {
   }
   function hexState() {
     var s = svc
-    if (!s || !s.hexBoxConfigured) return "set Shared Ollama box URL in SETUP to see the box"
+    if (!s || !s.hexBoxConfigured) return "set Shared Ollama box URL in plugin settings to see the box"
     if (!s.hexBoxOnline) return "box unreachable" + (s.hexBoxError !== "" ? ": " + plainText(s.hexBoxError, 60) : "")
     return ""
   }
@@ -1064,7 +1113,7 @@ Panel {
     // sees a sparkline, not a window that runs out at a reset.
     property string endText: ""
     Layout.fillWidth: true
-    implicitHeight: Style.space(panel.tight(108, 84, 62))
+    implicitHeight: Style.space(panel.cardsWrapped ? 42 : panel.tight(108, 84, 62))
 
     function px(x) { return Math.max(0, Math.min(1, Number(x) || 0)) * bd.width }
     function py(y) { return bd.height - Math.max(0, Math.min(1, Number(y) || 0)) * bd.height }
@@ -1257,7 +1306,7 @@ Panel {
     property string series: agent
     property real seriesPeak: Number(panel.sv(bb.agent, "Peak", 1))
     Layout.fillWidth: true
-    implicitHeight: Style.space(panel.tight(52, 40, 30))
+    implicitHeight: Style.space(panel.cardsWrapped ? 20 : panel.tight(52, 40, 30))
     readonly property int n: panel.buckets.length
     readonly property real slot: n > 0 ? width / n : width
     readonly property real peak: Math.max(1, bb.seriesPeak)
@@ -1412,7 +1461,7 @@ Panel {
     // display size.
     readonly property bool budgetHero: panel.heroMode === "budget" && primary !== null && !primaryUnknown
     readonly property bool hexAll: agent === "hex" && panel.hexAllOn
-    readonly property bool warmMode: agent === "hex" && !panel.hexAllOn
+    readonly property bool warmMode: agent === "hex" && !panel.hexAllOn && Object.keys(panel.sv("hex", "WarmMs", ({}))).length > 0
     readonly property real total: hexAll ? Number(panel.svc.hexAll.prompt || 0) + Number(panel.svc.hexAll.output || 0)
       : Number(panel.sv(agent, "Total", 0))
     // Nothing burned in the window: the budget half of the card still matters,
@@ -1440,7 +1489,8 @@ Panel {
       return panel.limitNote(panel.sv(agent, "LimitsMeasuredAt", 0), String(panel.sv(agent, "LimitsStatus", "")),
         String(panel.sv(agent, "LimitsHelp", "")), panel.sv(agent, "LimitsLive", true),
         agent === "kimi" ? panel.sv("kimi", "LimitsInfo", false)
-          : agent === "agy" ? panel.sv("agy", "LimitsInfo", false) : false)
+          : agent === "agy" ? panel.sv("agy", "LimitsInfo", false) : false,
+        agent)
     }
 
     visible: panel.agentShown(agent)
@@ -1448,7 +1498,7 @@ Panel {
     Layout.fillHeight: true
     Layout.preferredWidth: visible ? 1 : 0
     Layout.minimumWidth: 0
-    implicitHeight: visible ? body.implicitHeight + Style.space(26) : 0
+    implicitHeight: visible ? body.implicitHeight + Style.space(panel.tight(26, 22, 20)) : 0
     radius: Style.cornerRadius
     color: Util.alpha(card.accent, 0.055)
     border.width: 1
@@ -1480,7 +1530,8 @@ Panel {
       id: body
       anchors.fill: parent
       anchors.margins: Style.space(panel.tight(13, 11, 10))
-      spacing: Style.space(panel.tight(8, 6, 4))
+      spacing: Style.space(panel.cardsWrapped ? 3 : panel.tight(8, 6, 4))
+      clip: true
 
       // ── name · tier · verdict ──────────────────────────────────────────
       RowLayout {
@@ -1493,9 +1544,18 @@ Panel {
           font.family: panel.fontFamily
           font.pixelSize: Style.font.title
           font.bold: true
+          elide: Text.ElideRight
+          Layout.minimumWidth: 0
         }
-        Caption { text: card.tier !== "" ? card.tier + " plan" : ""; visible: card.tier !== "" }
-        Item { Layout.fillWidth: true }
+        Caption { text: card.tier !== "" ? card.tier + " plan" : ""; visible: card.tier !== ""; Layout.minimumWidth: 0 }
+        Caption {
+          visible: card.account !== "" && panel.cardsWrapped
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          text: card.account
+          elide: Text.ElideMiddle
+        }
+        Item { visible: !(card.account !== "" && panel.cardsWrapped); Layout.fillWidth: true }
         Pill { text: card.verdict.word; tone: card.verdict.color }
       }
 
@@ -1503,7 +1563,7 @@ Panel {
       // One dim line under the name. Middle-elided so a long address keeps its
       // domain, which is the part that tells two accounts apart.
       Caption {
-        visible: card.account !== ""
+        visible: card.account !== "" && !panel.cardsWrapped
         Layout.fillWidth: true
         text: card.account
         elide: Text.ElideMiddle
@@ -1518,7 +1578,7 @@ Panel {
         id: standing
         visible: card.live !== null
         Layout.fillWidth: true
-        implicitHeight: Style.space(panel.tight(32, 30, 28))
+        implicitHeight: Style.space(panel.cardsWrapped ? 24 : panel.tight(32, 30, 28))
         radius: Style.space(6)
         readonly property bool behind: card.live !== null && (card.live.spent || card.live.over)
         // Tokens are leaving right now, so the clocks are held at the last
@@ -1542,6 +1602,8 @@ Panel {
             font.family: panel.fontFamily
             font.pixelSize: Style.font.body
             font.bold: true
+            elide: Text.ElideRight
+            Layout.minimumWidth: 0
             text: !card.live ? ""
               : card.live.spent ? "BACK AT THE RESET"
               : standing.behind ? "COME BACK IN " + panel.widget.clockSpan(card.live.comeBackMs)
@@ -1550,6 +1612,7 @@ Panel {
           }
           Caption {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: !card.live ? ""
               : card.live.spent ? Qt.formatDateTime(new Date(card.live.comeBackAt), "ddd h:mm AP") + "  ·  in " + panel.widget.clockSpan(card.live.comeBackMs)
               // The come-back time assumes no further burn. Said out loud,
@@ -1588,7 +1651,7 @@ Panel {
         readonly property color tone: heat && (heat.spent || heat.used >= 0.9) ? Commons.Color.urgent : Qt.lighter(Commons.Color.urgent, 1.35)
         visible: row !== null && !panel.showSessionWindows
         Layout.fillWidth: true
-        implicitHeight: Style.space(panel.tight(32, 30, 28))
+        implicitHeight: Style.space(panel.cardsWrapped ? 24 : panel.tight(32, 30, 28))
         radius: Style.space(6)
         color: Util.alpha(tone, 0.10)
         border.width: 1
@@ -1604,6 +1667,8 @@ Panel {
             font.family: panel.fontFamily
             font.pixelSize: Style.font.body
             font.bold: true
+            elide: Text.ElideRight
+            Layout.minimumWidth: 0
             text: shortWindow.heat && shortWindow.heat.hot
               ? "5-HOUR " + Math.round(shortWindow.heat.used * 100) + "%" : ""
           }
@@ -1615,6 +1680,7 @@ Panel {
           Item {
             id: shortRoom
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             implicitHeight: shortWords.implicitHeight
             readonly property var forms: {
               void panel.tick
@@ -1648,11 +1714,11 @@ Panel {
           anchors.right: parent.right
           spacing: Style.space(10)
           Counter {
-            target: card.agent === "hex" ? Number(panel.sv("hex", "ResidentGb", 0)) : card.budgetHero ? Number(card.primary.percent) * 100 : card.total
+            target: card.agent === "hex" ? Number(panel.sv("hex", "ResidentGb", 0)) : (card.budgetHero && card.primary) ? Number(card.primary.percent) * 100 : card.total
             format: card.agent === "hex" ? function(v) { return Math.round(v) + " GB" }
-              : card.budgetHero ? function(v) { return Math.round(v) + "%" } : panel.widget.compact
-            color: card.budgetHero ? (card.verdict.word !== "" ? card.verdict.color : card.accent) : card.accent
-            font.pixelSize: Style.font.displayLarge
+              : (card.budgetHero && card.primary) ? function(v) { return Math.round(v) + "%" } : panel.widget.compact
+            color: (card.budgetHero && card.primary) ? (card.verdict.word !== "" ? card.verdict.color : card.accent) : card.accent
+            font.pixelSize: panel.cardsWrapped ? Style.font.display : Style.font.displayLarge
             font.bold: true
           }
           ColumnLayout {
@@ -1664,7 +1730,7 @@ Panel {
               font.bold: true
               color: panel.foreground
               text: card.agent === "hex" ? "resident now  ·  " + panel.hexWarmCount + " warm of " + panel.sv("hex", "Installed", 0) + " installed"
-                : card.budgetHero
+                : (card.budgetHero && card.primary)
                 ? "of " + panel.windowShort(card.primary.label) + " budget spent"
                 : "tokens  ·  last " + panel.widget.windowLabel(panel.windowMinutes)
             }
@@ -1717,82 +1783,135 @@ Panel {
         }
       }
 
-      // ── burndown: the verdict as geometry ──────────────────────────────
-      RowLayout {
+      // ── burndown + windows: stacked in 1-row mode, side-by-side in 2-row ──
+      GridLayout {
+        id: budgetGrid
+        visible: card.pace !== null || card.windows.length > 0 || (card.agent !== "hex" && card.trust.text !== "")
         Layout.fillWidth: true
-        visible: card.primary !== null
-        Caption {
-          Layout.fillWidth: true
-          font.bold: true
-          text: card.primary ? "BURNDOWN  ·  " + String(card.primary.label).toUpperCase() : ""
-        }
-        Caption { text: "╌ even pace"; visible: card.pace !== null }
-      }
-      Burndown {
-        visible: card.pace !== null
-        series: card.pace ? (card.pace.series || []) : []
-        elapsed: card.pace ? Number(card.pace.elapsed) : -1
-        percent: card.primary && !card.primaryUnknown ? Number(card.primary.percent) : -1
-        projected: card.pace && Number(card.pace.ratePerHour) > 0.00005 ? Number(card.pace.projected) : -1
-        tone: card.verdict.word !== "" ? card.verdict.color : card.accent
-        // A week reads best as a day and an hour, a month as a date.
-        readonly property string axisFormat: card.pace && Number(card.pace.windowMs) > 8 * 86400000 ? "MMM d" : "ddd h AP"
-        endText: card.pace && Number(card.pace.resetsMs) > 0
-          ? "reset " + Qt.formatDateTime(new Date(Number(card.pace.resetsMs)), axisFormat) : ""
-      }
-      Body {
-        visible: card.sentence.text !== ""
-        Layout.fillWidth: true
-        text: card.sentence.text
-        color: card.sentence.urgent ? Commons.Color.urgent : panel.foreground
-        wrapMode: Text.WordWrap
-        elide: Text.ElideNone
-      }
+        columns: panel.cardsWrapped ? 2 : 1
+        columnSpacing: Style.space(8)
+        rowSpacing: Style.space(panel.cardsWrapped ? 3 : panel.tight(8, 6, 4))
 
-      // ── every window this plan meters ──────────────────────────────────
-      Repeater {
-        model: card.windows
-        delegate: ColumnLayout {
-          id: win
-          required property var modelData
-          readonly property bool unknown: panel.windowUnknown(card.agent, modelData)
-          readonly property var v: panel.paceVerdict(modelData, unknown)
+        // ── burndown: the verdict as geometry ────────────────────────────
+        ColumnLayout {
+          id: burndownCol
+          visible: card.pace !== null
           Layout.fillWidth: true
-          spacing: 2
+          Layout.preferredWidth: 1
+          Layout.minimumWidth: 0
+          Layout.alignment: Qt.AlignTop
+          Layout.columnSpan: panel.cardsWrapped && card.windows.length === 0 && !(card.agent !== "hex" && card.trust.text !== "") ? 2 : 1
+          spacing: Style.space(panel.cardsWrapped ? 2 : panel.tight(6, 4, 3))
+
           RowLayout {
             Layout.fillWidth: true
-            spacing: Style.space(6)
-            Body { text: modelData.label; Layout.fillWidth: true }
+            visible: card.pace !== null
             Caption {
-              text: { void panel.tick; return win.unknown ? "awaiting refresh" : String(modelData.resetsAt || "") === "" ? "untouched" : "resets " + panel.untilText(modelData.resetsAt) }
-            }
-            Body {
-              text: win.unknown ? "--" : Math.round(Number(modelData.percent) * 100) + "%"
-              color: win.unknown ? panel.dim : (win.v.word !== "" ? win.v.color : panel.foreground)
+              Layout.fillWidth: true
               font.bold: true
-              Layout.preferredWidth: Style.space(38)
-              horizontalAlignment: Text.AlignRight
+              text: card.primary ? "BURNDOWN  ·  " + String(card.primary.label).toUpperCase() : ""
+            }
+            Caption { text: "╌ even pace"; visible: card.pace !== null }
+          }
+          Burndown {
+            visible: card.pace !== null
+            series: card.pace ? (card.pace.series || []) : []
+            elapsed: card.pace ? Number(card.pace.elapsed) : -1
+            percent: card.primary && !card.primaryUnknown ? Number(card.primary.percent) : -1
+            projected: card.pace && Number(card.pace.ratePerHour) > 0.00005 ? Number(card.pace.projected) : -1
+            tone: card.verdict.word !== "" ? card.verdict.color : card.accent
+            // A week reads best as a day and an hour, a month as a date.
+            readonly property string axisFormat: card.pace && Number(card.pace.windowMs) > 8 * 86400000 ? "MMM d" : "ddd h AP"
+            endText: card.pace && Number(card.pace.resetsMs) > 0
+              ? "reset " + Qt.formatDateTime(new Date(Number(card.pace.resetsMs)), axisFormat) : ""
+          }
+          Body {
+            visible: card.sentence.text !== ""
+            Layout.fillWidth: true
+            text: card.sentence.text
+            color: card.sentence.urgent ? Commons.Color.urgent : panel.foreground
+            wrapMode: Text.WordWrap
+            maximumLineCount: panel.cardsWrapped ? 2 : 0
+            elide: panel.cardsWrapped ? Text.ElideRight : Text.ElideNone
+          }
+        }
+
+        // ── every window this plan meters ────────────────────────────────
+        ColumnLayout {
+          id: windowsCol
+          visible: card.windows.length > 0 || (card.agent !== "hex" && card.trust.text !== "")
+          Layout.fillWidth: true
+          Layout.preferredWidth: 1
+          Layout.minimumWidth: 0
+          Layout.alignment: Qt.AlignTop
+          Layout.columnSpan: panel.cardsWrapped && card.pace === null ? 2 : 1
+          spacing: Style.space(panel.cardsWrapped ? 3 : panel.tight(6, 4, 3))
+
+          Flickable {
+            id: windowsScroll
+            visible: card.windows.length > 0
+            Layout.fillWidth: true
+            implicitHeight: panel.cardsWrapped
+              ? Math.min(windowsList.implicitHeight, Style.space(52))
+              : windowsList.implicitHeight
+            contentWidth: width
+            contentHeight: windowsList.implicitHeight
+            flickableDirection: Flickable.VerticalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height
+            clip: true
+            ColumnLayout {
+              id: windowsList
+              width: windowsScroll.width
+              spacing: Style.space(panel.cardsWrapped ? 3 : panel.tight(6, 4, 3))
+              Repeater {
+                model: card.windows
+                delegate: ColumnLayout {
+                  id: win
+                  required property var modelData
+                  readonly property bool unknown: panel.windowUnknown(card.agent, modelData)
+                  readonly property var v: panel.paceVerdict(modelData, unknown)
+                  Layout.fillWidth: true
+                  spacing: 2
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(6)
+                    Body { text: modelData.label; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                    Caption {
+                      text: { void panel.tick; return win.unknown ? "awaiting refresh" : String(modelData.resetsAt || "") === "" ? "untouched" : "resets " + panel.untilText(modelData.resetsAt) }
+                    }
+                    Body {
+                      text: win.unknown ? "--" : Math.round(Number(modelData.percent) * 100) + "%"
+                      color: win.unknown ? panel.dim : (win.v.word !== "" ? win.v.color : panel.foreground)
+                      font.bold: true
+                      Layout.preferredWidth: Style.space(38)
+                      horizontalAlignment: Text.AlignRight
+                    }
+                  }
+                  BudgetGauge {
+                    implicitHeight: Style.space(7)
+                    fraction: win.unknown ? 0 : Number(modelData.percent)
+                    elapsed: win.unknown || !modelData.pace ? -1 : Number(modelData.pace.elapsed)
+                    accent: win.unknown ? panel.dim : (win.v.word !== "" ? win.v.color : card.accent)
+                  }
+                }
+              }
             }
           }
-          BudgetGauge {
-            implicitHeight: Style.space(7)
-            fraction: win.unknown ? 0 : Number(modelData.percent)
-            elapsed: win.unknown || !modelData.pace ? -1 : Number(modelData.pace.elapsed)
-            accent: win.unknown ? panel.dim : (win.v.word !== "" ? win.v.color : card.accent)
+          Caption {
+            visible: card.agent !== "hex" && card.trust.text !== ""
+            Layout.fillWidth: true
+            text: card.trust.text
+            color: card.trust.urgent === true ? Commons.Color.urgent : panel.dim
+            wrapMode: Text.WordWrap
+            maximumLineCount: panel.cardsWrapped ? 2 : 0
+            elide: panel.cardsWrapped ? Text.ElideRight : Text.ElideNone
           }
         }
       }
-      Caption {
-        visible: card.agent !== "hex" && card.trust.text !== ""
-        Layout.fillWidth: true
-        text: card.trust.text
-        color: card.trust.urgent === true ? Commons.Color.urgent : panel.dim
-        wrapMode: Text.WordWrap
-        elide: Text.ElideNone
-      }
 
       Caption {
-        visible: !card.active
+        visible: !card.active && !(card.agent === "hex" && panel.svc && panel.svc.hexBoxConfigured)
         Layout.fillWidth: true
         text: {
           void panel.tick
@@ -1802,31 +1921,122 @@ Panel {
         }
       }
 
-      // ── burn: how hard, and when ───────────────────────────────────────
-      RowLayout {
-        visible: card.active && card.agent !== "hex"
+      // ── burn + token mix: stacked in 1-row mode, side-by-side in 2-row ─
+      GridLayout {
+        id: burnGrid
+        visible: card.active || card.agent === "hex"
         Layout.fillWidth: true
-        Caption { Layout.fillWidth: true; font.bold: true; text: "BURN  ·  TOKENS / MIN" }
-        Caption {
-          text: "peak " + panel.widget.compact(panel.sv(card.agent, "Peak", 0)) + " at " + panel.clockText(panel.sv(card.agent, "PeakAt", 0))
+        columns: panel.cardsWrapped ? 2 : 1
+        columnSpacing: Style.space(8)
+        rowSpacing: Style.space(panel.cardsWrapped ? 3 : panel.tight(8, 6, 4))
+
+        ColumnLayout {
+          id: burnCol
+          visible: card.active || card.agent === "hex"
+          Layout.fillWidth: true
+          Layout.preferredWidth: 1
+          Layout.minimumWidth: 0
+          Layout.alignment: Qt.AlignTop
+          Layout.columnSpan: panel.cardsWrapped && !card.active ? 2 : 1
+          spacing: Style.space(panel.cardsWrapped ? 2 : panel.tight(6, 4, 3))
+
+          // ── burn: how hard, and when ───────────────────────────────────
+          RowLayout {
+            visible: card.active && card.agent !== "hex"
+            Layout.fillWidth: true
+            Caption { Layout.fillWidth: true; font.bold: true; text: "BURN  ·  TOKENS / MIN" }
+            Caption {
+              text: "peak " + panel.widget.compact(panel.sv(card.agent, "Peak", 0)) + " at " + panel.clockText(panel.sv(card.agent, "PeakAt", 0))
+            }
+          }
+          // ── hex: what the box held, whoever asked ──────────────────────
+          Caption {
+            visible: card.agent === "hex"
+            Layout.fillWidth: true
+            font.bold: true
+            text: "BOX MEMORY  ·  GB RESIDENT OVER TIME  ·  ALL CLIENTS"
+          }
+          RowLayout {
+            visible: card.agent === "hex"
+            Layout.fillWidth: true
+            spacing: Style.space(8)
+            MiniStat { label: "PEAK GB"; value: Number(panel.sv("hex", "PeakGb", 0)); tone: card.accent }
+            MiniStat { label: "SWAPS"; value: Number(panel.sv("hex", "Swaps", 0)) }
+            MiniStat { label: "BUSY %"; value: Number(panel.sv("hex", "BusyPct", 0)) }
+          }
+          BurnBars { agent: "hex"; series: "hexGb"; seriesPeak: Number(panel.sv("hex", "PeakGb", 0)); visible: card.agent === "hex" }
+
+          RowLayout {
+            visible: card.active && card.agent !== "hex"
+            Layout.fillWidth: true
+            spacing: Style.space(8)
+            MiniStat { label: "/MIN NOW"; value: panel.rateNow(card.agent); tone: card.accent }
+            MiniStat { label: "/MIN 1H"; value: panel.rateHour(card.agent) }
+            MiniStat { label: "/MIN " + panel.widget.windowLabel(panel.windowMinutes).toUpperCase(); value: panel.rateWindow(card.agent) }
+          }
+          BurnBars { agent: card.agent; visible: card.active && card.agent !== "hex" }
+        }
+
+        // ── what burned, and how much came out of the cache ──────────────
+        ColumnLayout {
+          id: mixCol
+          visible: card.active
+          Layout.fillWidth: true
+          Layout.preferredWidth: 1
+          Layout.minimumWidth: 0
+          Layout.alignment: Qt.AlignTop
+          spacing: Style.space(panel.cardsWrapped ? 2 : panel.tight(6, 4, 3))
+
+          RowLayout {
+            Layout.fillWidth: true
+            Caption { Layout.fillWidth: true; Layout.minimumWidth: 0; font.bold: true; text: card.agent === "hex" ? (card.hexAll ? "TOKENS  ·  ALL CLIENTS" : "TOKENS FROM THIS MACHINE ONLY") : "TOKEN MIX" }
+            Caption {
+              Layout.minimumWidth: 0
+              text: card.agent === "hex"
+                ? (card.hexAll ? panel.svc.hexAll.requests : panel.sv("hex", "Turns", 0)) + " requests"
+                  + (card.hexAll && panel.svc.hexAll.errors > 0 ? " (" + panel.svc.hexAll.errors + " failed)" : "")
+                  + ((card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))) > 0
+                      ? "  ·  " + Number(card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))).toFixed(0) + " tok/s" : "")
+                : "cache read " + panel.widget.compact(card.split.cacheRead || 0) + "  ·  "
+                + Math.round(panel.cacheShare(card.split) * 100) + "% of input"
+              color: card.accent
+              font.bold: true
+            }
+          }
+          Item {
+            Layout.fillWidth: true
+            implicitHeight: Style.space(panel.cardsWrapped ? 6 : 8)
+            Rectangle { anchors.fill: parent; radius: height / 2; color: panel.faint }
+            Row {
+              anchors.fill: parent
+              Rectangle {
+                height: parent.height
+                width: parent.width * Number(card.split.input || 0) / card.splitSum * panel.reveal
+                color: Util.alpha(card.accent, 0.45)
+                Behavior on width { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
+              }
+              Rectangle {
+                height: parent.height
+                width: parent.width * Number(card.split.cacheWrite || 0) / card.splitSum * panel.reveal
+                color: Util.alpha(card.accent, 0.75)
+                Behavior on width { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
+              }
+              Rectangle {
+                height: parent.height
+                width: parent.width * Number(card.split.output || 0) / card.splitSum * panel.reveal
+                color: card.accent
+                Behavior on width { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
+              }
+            }
+          }
+          Caption {
+            Layout.fillWidth: true
+            text: "in " + panel.widget.compact(card.split.input || 0)
+              + (card.agent === "hex" ? "" : "  ·  cache-write " + panel.widget.compact(card.split.cacheWrite || 0))
+              + "  ·  out " + panel.widget.compact(card.split.output || 0)
+          }
         }
       }
-      // ── hex: what the box held, whoever asked ──────────────────────────
-      Caption {
-        visible: card.agent === "hex"
-        Layout.fillWidth: true
-        font.bold: true
-        text: "BOX MEMORY  ·  GB RESIDENT OVER TIME  ·  ALL CLIENTS"
-      }
-      RowLayout {
-        visible: card.agent === "hex"
-        Layout.fillWidth: true
-        spacing: Style.space(8)
-        MiniStat { label: "PEAK GB"; value: Number(panel.sv("hex", "PeakGb", 0)); tone: card.accent }
-        MiniStat { label: "SWAPS"; value: Number(panel.sv("hex", "Swaps", 0)) }
-        MiniStat { label: "BUSY %"; value: Number(panel.sv("hex", "BusyPct", 0)) }
-      }
-      BurnBars { agent: "hex"; series: "hexGb"; seriesPeak: Number(panel.sv("hex", "PeakGb", 0)); visible: card.agent === "hex" }
 
       // Currently loaded models on hex (merged from the duplicate local GPU card).
       Caption {
@@ -1842,74 +2052,14 @@ Panel {
             var m = rows[i]
             var piece = panel.plainText(m.name, 28)
             if (Number(m.vramGb) > 0) piece += " " + Number(m.vramGb).toFixed(1) + "GB"
-            if (Number(m.expiresAt) > 0) piece += " (" + panel.untilText(new Date(Number(m.expiresAt)).toISOString()) + ")"
+            var exp = Number(m.expiresAt)
+            if (isFinite(exp) && exp > 0)
+              piece += " (" + (exp - Date.now() > 315360000000 ? "pinned" : panel.untilText(new Date(exp).toISOString())) + ")"
             parts.push(piece)
           }
           if (rows.length > 2) parts.push("+" + (rows.length - 2) + " more")
           return "WARM NOW  ·  " + parts.join("  ·  ")
         }
-      }
-
-      RowLayout {
-        visible: card.active && card.agent !== "hex"
-        Layout.fillWidth: true
-        spacing: Style.space(8)
-        MiniStat { label: "/MIN NOW"; value: panel.rateNow(card.agent); tone: card.accent }
-        MiniStat { label: "/MIN 1H"; value: panel.rateHour(card.agent) }
-        MiniStat { label: "/MIN " + panel.widget.windowLabel(panel.windowMinutes).toUpperCase(); value: panel.rateWindow(card.agent) }
-      }
-      BurnBars { agent: card.agent; visible: card.active && card.agent !== "hex" }
-
-      // ── what burned, and how much came out of the cache ────────────────
-      RowLayout {
-        visible: card.active
-        Layout.fillWidth: true
-        Caption { Layout.fillWidth: true; font.bold: true; text: card.agent === "hex" ? (card.hexAll ? "TOKENS  ·  ALL CLIENTS" : "TOKENS FROM THIS MACHINE ONLY") : "TOKEN MIX" }
-        Caption {
-          text: card.agent === "hex"
-            ? (card.hexAll ? panel.svc.hexAll.requests : panel.sv("hex", "Turns", 0)) + " requests"
-              + (card.hexAll && panel.svc.hexAll.errors > 0 ? " (" + panel.svc.hexAll.errors + " failed)" : "")
-              + ((card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))) > 0
-                  ? "  ·  " + Number(card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))).toFixed(0) + " tok/s" : "")
-            : "cache read " + panel.widget.compact(card.split.cacheRead || 0) + "  ·  "
-            + Math.round(panel.cacheShare(card.split) * 100) + "% of input"
-          color: card.accent
-          font.bold: true
-        }
-      }
-      Item {
-        visible: card.active
-        Layout.fillWidth: true
-        implicitHeight: Style.space(8)
-        Rectangle { anchors.fill: parent; radius: height / 2; color: panel.faint }
-        Row {
-          anchors.fill: parent
-          Rectangle {
-            height: parent.height
-            width: parent.width * Number(card.split.input || 0) / card.splitSum * panel.reveal
-            color: Util.alpha(card.accent, 0.45)
-            Behavior on width { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
-          }
-          Rectangle {
-            height: parent.height
-            width: parent.width * Number(card.split.cacheWrite || 0) / card.splitSum * panel.reveal
-            color: Util.alpha(card.accent, 0.75)
-            Behavior on width { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
-          }
-          Rectangle {
-            height: parent.height
-            width: parent.width * Number(card.split.output || 0) / card.splitSum * panel.reveal
-            color: card.accent
-            Behavior on width { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
-          }
-        }
-      }
-      Caption {
-        visible: card.active
-        Layout.fillWidth: true
-        text: "in " + panel.widget.compact(card.split.input || 0)
-          + (card.agent === "hex" ? "" : "  ·  cache-write " + panel.widget.compact(card.split.cacheWrite || 0))
-          + "  ·  out " + panel.widget.compact(card.split.output || 0)
       }
 
       // ── which models did the burning ───────────────────────────────────
@@ -1918,55 +2068,108 @@ Panel {
         font.bold: true
         text: card.warmMode ? "MOST TIME WARM  ·  ALL CLIENTS" : card.hexAll ? "BY MODEL  ·  ALL CLIENTS" : "BY MODEL"
       }
-      Repeater {
-        model: card.active || card.agent === "hex" ? card.models.slice(0, 4) : []
-        delegate: RowLayout {
-          required property var modelData
-          readonly property real share: card.modelTotal > 0 ? modelData.tokens / card.modelTotal : 0
-          Layout.fillWidth: true
-          spacing: Style.space(6)
-          Body { text: panel.prettyModel(modelData.id); Layout.preferredWidth: Style.space(92) }
-          Gauge { fraction: share; accent: card.accent }
-          Caption { text: Math.round(share * 100) + "%"; Layout.preferredWidth: Style.space(28); horizontalAlignment: Text.AlignRight }
-          Body {
-            text: card.warmMode ? panel.warmSpan(modelData.tokens) : panel.widget.compact(modelData.tokens)
-            color: card.accent
-            font.bold: true
-            Layout.preferredWidth: Style.space(card.warmMode ? 52 : 40)
-            horizontalAlignment: Text.AlignRight
+      Flickable {
+        id: modelsScroll
+        visible: (card.active || card.agent === "hex") && card.models.length > 0
+        Layout.fillWidth: true
+        implicitHeight: panel.cardsWrapped
+          ? Math.min(modelsList.implicitHeight, Style.space(36))
+          : modelsList.implicitHeight
+        contentWidth: width
+        contentHeight: modelsList.implicitHeight
+        flickableDirection: Flickable.VerticalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+        clip: true
+        ColumnLayout {
+          id: modelsList
+          width: modelsScroll.width
+          spacing: Style.space(panel.cardsWrapped ? 2 : panel.tight(4, 3, 2))
+          Repeater {
+            model: card.active || card.agent === "hex" ? card.models.slice(0, 4) : []
+            delegate: RowLayout {
+              required property var modelData
+              readonly property real share: card.modelTotal > 0 ? modelData.tokens / card.modelTotal : 0
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+              Body {
+                text: panel.prettyModel(modelData.id)
+                Layout.preferredWidth: Math.min(Style.space(92), Math.max(Style.space(56), card.width * 0.32))
+                Layout.minimumWidth: 0
+              }
+              Gauge { fraction: share; accent: card.accent }
+              Caption { text: Math.round(share * 100) + "%"; Layout.preferredWidth: Style.space(28); horizontalAlignment: Text.AlignRight }
+              Body {
+                text: card.warmMode ? panel.warmSpan(modelData.tokens) : panel.widget.compact(modelData.tokens)
+                color: card.accent
+                font.bold: true
+                Layout.preferredWidth: Style.space(card.warmMode ? 52 : 40)
+                horizontalAlignment: Text.AlignRight
+              }
+            }
           }
         }
       }
 
-      Caption { visible: card.hexAll; font.bold: true; text: "BY CLIENT  ·  WHO IS USING HEX" }
-      Repeater {
-        model: card.hexAll ? panel.sortedModels(panel.hexAllTable("byClient")).slice(0, 4) : []
-        delegate: RowLayout {
-          required property var modelData
-          readonly property real share: card.total > 0 ? modelData.tokens / card.total : 0
-          Layout.fillWidth: true
-          spacing: Style.space(6)
-          Body { text: panel.plainText(modelData.id, 18); Layout.preferredWidth: Style.space(92); elide: Text.ElideRight }
-          Gauge { fraction: share; accent: card.accent }
-          Caption { text: Math.round(share * 100) + "%"; Layout.preferredWidth: Style.space(28); horizontalAlignment: Text.AlignRight }
-          Body { text: panel.widget.compact(modelData.tokens); color: card.accent; font.bold: true
-            Layout.preferredWidth: Style.space(40); horizontalAlignment: Text.AlignRight }
+      Caption {
+        visible: card.hexAll && Object.keys(panel.hexAllTable("byClient")).length > 0
+        font.bold: true
+        text: "BY CLIENT  ·  WHO IS USING HEX"
+      }
+      Flickable {
+        id: clientsScroll
+        visible: card.hexAll && Object.keys(panel.hexAllTable("byClient")).length > 0
+        Layout.fillWidth: true
+        implicitHeight: panel.cardsWrapped
+          ? Math.min(clientsList.implicitHeight, Style.space(36))
+          : clientsList.implicitHeight
+        contentWidth: width
+        contentHeight: clientsList.implicitHeight
+        flickableDirection: Flickable.VerticalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+        clip: true
+        ColumnLayout {
+          id: clientsList
+          width: clientsScroll.width
+          spacing: Style.space(panel.cardsWrapped ? 2 : panel.tight(4, 3, 2))
+          Repeater {
+            model: card.hexAll ? panel.sortedModels(panel.hexAllTable("byClient")).slice(0, 4) : []
+            delegate: RowLayout {
+              required property var modelData
+              readonly property real share: card.total > 0 ? modelData.tokens / card.total : 0
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+              Body {
+                text: panel.plainText(modelData.id, 18)
+                Layout.preferredWidth: Math.min(Style.space(92), Math.max(Style.space(56), card.width * 0.32))
+                Layout.minimumWidth: 0
+                elide: Text.ElideRight
+              }
+              Gauge { fraction: share; accent: card.accent }
+              Caption { text: Math.round(share * 100) + "%"; Layout.preferredWidth: Style.space(28); horizontalAlignment: Text.AlignRight }
+              Body { text: panel.widget.compact(modelData.tokens); color: card.accent; font.bold: true
+                Layout.preferredWidth: Style.space(40); horizontalAlignment: Text.AlignRight }
+            }
+          }
         }
       }
 
       Item { Layout.fillHeight: true }
 
       Caption {
-        visible: card.active || card.agent === "hex"
+        visible: card.active || (card.agent === "hex" && panel.hexState() === "")
         Layout.fillWidth: true
         text: {
           void panel.tick
-          if (card.agent === "hex")
-            return panel.hexState() !== "" ? panel.hexState()
-              : (card.hexAll ? (panel.svc.hexAll.inflight > 0 ? panel.svc.hexAll.inflight + " in flight  ·  " : "idle  ·  ")
+          if (card.agent === "hex") {
+            if (panel.hexState() !== "")
+              return panel.sv("hex", "Turns", 0) + " requests from this machine  ·  active " + panel.agoText(panel.sv("hex", "LastAt", 0))
+            return (card.hexAll ? (panel.svc.hexAll.inflight > 0 ? panel.svc.hexAll.inflight + " in flight  ·  " : "idle  ·  ")
                     + "last request " + panel.agoText(panel.svc.hexAll.lastAt) + "  ·  " : "")
                 + (panel.svc.hexLastSwapAt > 0 ? "last model swap " + panel.agoText(panel.svc.hexLastSwapAt) : "no model swap in this window")
                 + (card.hexAll ? "" : "  ·  sampled by Burn Bar, covers every client")
+          }
           return panel.sv(card.agent, "Turns", 0) + " turns  ·  " + panel.sv(card.agent, "Sessions", 0)
             + " sessions  ·  active " + panel.agoText(panel.sv(card.agent, "LastAt", 0))
         }
@@ -2036,6 +2239,7 @@ Panel {
       Keys.onReleased: function(event) {
         if (event.key !== Qt.Key_Escape || !keyCatcher.escHeld) return
         event.accepted = true
+        if (event.isAutoRepeat) { escRelease.restart(); return }
         keyCatcher.releaseEsc()
       }
       Timer { id: escRelease; interval: 400; onTriggered: keyCatcher.releaseEsc() }
@@ -2103,12 +2307,13 @@ Panel {
               model: panel.viewOptions()
               delegate: SetupRow {
                 required property var modelData
+                readonly property string liveNote: modelData.id === "" || modelData.id === "local" ? "" : panel.paceNote(modelData.id)
                 mark: modelData.current ? "☑" : "☐"
                 on: modelData.current
                 label: modelData.label
-                note: modelData.note
+                note: liveNote
                 tone: modelData.accent
-                noteUrgent: /^rest|^spent/.test(String(modelData.note))
+                noteUrgent: /^rest|^spent/.test(liveNote)
                 onActivated: panel.chooseView(modelData.id)
               }
             }
@@ -2473,10 +2678,12 @@ Panel {
           }
         }
 
-        RowLayout {
+        GridLayout {
           id: cards
           Layout.fillWidth: true
-          spacing: Style.space(14)
+          columns: panel.cardColumns
+          columnSpacing: Style.space(panel.tight(14, 12, 10))
+          rowSpacing: Style.space(panel.tight(14, 10, 8))
 
           Repeater {
             model: ["agy", "claude", "codex", "grok", "kimi", "zcode", "hex"]
@@ -2495,7 +2702,7 @@ Panel {
             Layout.fillHeight: true
             Layout.preferredWidth: visible ? 1 : 0
             Layout.minimumWidth: 0
-            implicitHeight: visible ? localBody.implicitHeight + Style.space(26) : 0
+            implicitHeight: visible ? localBody.implicitHeight + Style.space(panel.tight(26, 22, 20)) : 0
             radius: Style.cornerRadius
             color: Util.alpha(panel.widget.localHot, 0.055)
             border.width: 1
@@ -2525,8 +2732,9 @@ Panel {
             ColumnLayout {
               id: localBody
               anchors.fill: parent
-              anchors.margins: Style.space(13)
-              spacing: Style.space(8)
+              anchors.margins: Style.space(panel.tight(13, 11, 10))
+              spacing: Style.space(panel.cardsWrapped ? 3 : panel.tight(8, 6, 4))
+              clip: true
 
 
             RowLayout {
@@ -2610,7 +2818,8 @@ Panel {
             Caption {
               Layout.fillWidth: true
               wrapMode: Text.WordWrap
-              elide: Text.ElideNone
+              maximumLineCount: panel.cardsWrapped ? 2 : 0
+              elide: panel.cardsWrapped ? Text.ElideRight : Text.ElideNone
               color: panel.localTokens ? panel.dim : Commons.Color.urgent
               text: {
                 void panel.tick
@@ -2629,15 +2838,13 @@ Panel {
               }
             }
 
-            // Jetson telemetry, two across so every tile has room for its
-            // unit and sub-line. A metric the board does not expose reads as
-            // 0 and the tile hides its bar rather than drawing a full or
-            // empty one.
+            // Telemetry tiles: two across in single-row mode, three across when
+            // cards wrap into two rows so the tile grid stays compact.
             GridLayout {
               Layout.fillWidth: true
-              columns: 2
-              columnSpacing: Style.space(6)
-              rowSpacing: Style.space(6)
+              columns: panel.cardsWrapped ? 3 : 2
+              columnSpacing: Style.space(panel.tight(6, 5, 4))
+              rowSpacing: Style.space(panel.tight(6, 5, 4))
 
               StatTile {
                 caption: "GPU LOAD"
@@ -2684,7 +2891,7 @@ Panel {
                 unit: "/ " + (panel.svc ? panel.gb(panel.svc.localVramTotalMb) : "--") + " GB"
                 sub: panel.svc && panel.svc.localVramTotalMb > 0
                   ? "models " + panel.gb(panel.svc.localVramModelsMb) + " GB · free "
-                    + panel.gb(panel.svc.localVramTotalMb - panel.svc.localVramUsedMb) + " GB"
+                    + panel.gb(Math.max(0, panel.svc.localVramTotalMb - panel.svc.localVramUsedMb)) + " GB"
                   : ""
                 fraction: panel.svc && panel.svc.localVramTotalMb > 0 ? panel.svc.localVramUsedMb / panel.svc.localVramTotalMb : -1
                 accent: panel.widget.localHot
@@ -2712,21 +2919,32 @@ Panel {
               }
             }
 
-            Trace {
-              // The span the ring actually covers, from its own timestamps,
-              // polls skip while a probe runs and refreshes add early samples.
-              caption: "LOAD  ·  LAST " + Math.round((panel.svc ? panel.svc.localSpanMs : 0) / 1000) + "S"
-              valueText: (panel.svc ? Math.round(panel.svc.localLoad) : 0) + "%  ·  peak " + (panel.svc ? Math.round(panel.svc.localPeakLoad) : 0) + "%"
-              samples: panel.svc ? panel.svc.localHistory : []
-              max: 100
-              accent: panel.localState
-            }
-            Trace {
-              caption: "POWER DRAW"
-              valueText: (panel.svc ? panel.svc.localPowerW.toFixed(1) : "0") + " W  ·  peak " + (panel.svc ? panel.svc.localPeakPowerW.toFixed(1) : "0") + " W"
-              samples: panel.svc ? panel.svc.localPowerHistory : []
-              max: panel.svc && panel.svc.localPowerLimitW > 0 ? panel.svc.localPowerLimitW : Math.max(1, panel.svc ? panel.svc.localPeakPowerW : 1)
-              accent: panel.powerColor
+            GridLayout {
+              Layout.fillWidth: true
+              columns: panel.cardsWrapped ? 2 : 1
+              columnSpacing: Style.space(8)
+              rowSpacing: Style.space(panel.tight(8, 6, 4))
+
+              Trace {
+                Layout.preferredWidth: 1
+                Layout.minimumWidth: 0
+                // The span the ring actually covers, from its own timestamps,
+                // polls skip while a probe runs and refreshes add early samples.
+                caption: "LOAD  ·  LAST " + Math.round((panel.svc ? panel.svc.localSpanMs : 0) / 1000) + "S"
+                valueText: (panel.svc ? Math.round(panel.svc.localLoad) : 0) + "%  ·  peak " + (panel.svc ? Math.round(panel.svc.localPeakLoad) : 0) + "%"
+                samples: panel.svc ? panel.svc.localHistory : []
+                max: 100
+                accent: panel.localState
+              }
+              Trace {
+                Layout.preferredWidth: 1
+                Layout.minimumWidth: 0
+                caption: "POWER DRAW"
+                valueText: (panel.svc ? panel.svc.localPowerW.toFixed(1) : "0") + " W  ·  peak " + (panel.svc ? panel.svc.localPeakPowerW.toFixed(1) : "0") + " W"
+                samples: panel.svc ? panel.svc.localPowerHistory : []
+                max: panel.svc && panel.svc.localPowerLimitW > 0 ? panel.svc.localPowerLimitW : Math.max(1, panel.svc ? panel.svc.localPeakPowerW : 1)
+                accent: panel.powerColor
+              }
             }
 
             PanelSectionHeader {
@@ -2746,38 +2964,57 @@ Panel {
               elide: Text.ElideNone
             }
 
-            Repeater {
-              id: residentRepeater
-              readonly property var rows: panel.svc ? panel.svc.localModelDetails : []
-              model: rows.slice(0, panel.maxRows)
-              delegate: ColumnLayout {
-                required property var modelData
-                Layout.fillWidth: true
-                spacing: 1
-                RowLayout {
-                  Layout.fillWidth: true
-                  Body { text: panel.plainText(modelData.name, 64); color: panel.widget.localHot; font.bold: true; Layout.fillWidth: true }
-                  Caption {
-                    // "evicts in 4m" is the number that matters: it is when the
-                    // next request pays the load cost again.
-                    text: modelData.expiresAt && Date.parse(String(modelData.expiresAt)) - Date.now() > 315360000000
-                      ? "pinned" : "evicts in " + panel.untilText(modelData.expiresAt)
+            // Bounded in-place scrollable list: every resident model stays
+            // reachable without the page ever scrolling or clipping.
+            Flickable {
+              id: residentScroll
+              visible: residentRepeater.count > 0
+              Layout.fillWidth: true
+              implicitHeight: Math.min(residentList.implicitHeight,
+                Style.space(panel.cardsWrapped ? 36 : panel.maxRows * 34))
+              contentWidth: width
+              contentHeight: residentList.implicitHeight
+              flickableDirection: Flickable.VerticalFlick
+              boundsBehavior: Flickable.StopAtBounds
+              interactive: contentHeight > height
+              clip: true
+              ColumnLayout {
+                id: residentList
+                width: residentScroll.width
+                spacing: Style.space(panel.tight(4, 3, 2))
+                Repeater {
+                  id: residentRepeater
+                  readonly property var rows: panel.svc ? panel.svc.localModelDetails : []
+                  model: rows
+                  delegate: ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 1
+                    RowLayout {
+                      Layout.fillWidth: true
+                      Body { text: panel.plainText(modelData.name, 64); color: panel.widget.localHot; font.bold: true; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                      Caption {
+                        // "evicts in 4m" is the number that matters: it is when the
+                        // next request pays the load cost again.
+                        text: {
+                          var exp = Date.parse(String(modelData.expiresAt || ""))
+                          if (!isFinite(exp) || exp <= 0) return "pinned"
+                          return exp - Date.now() > 315360000000
+                            ? "pinned" : "evicts in " + panel.untilText(modelData.expiresAt)
+                        }
+                      }
+                    }
+                    Caption {
+                      Layout.fillWidth: true
+                      text: [panel.plainText(modelData.parameters, 16), panel.plainText(modelData.quantization, 16),
+                             panel.plainText(modelData.family, 16),
+                             modelData.sizeVram > 0 ? (Number(modelData.sizeVram) / 1073741824).toFixed(1) + " GB gpu" : "",
+                             modelData.contextLength > 0 ? panel.widget.compact(modelData.contextLength) + " ctx" : ""]
+                        .filter(Boolean).join("  ·  ")
+                    }
                   }
                 }
-                Caption {
-                  Layout.fillWidth: true
-                  text: [panel.plainText(modelData.parameters, 16), panel.plainText(modelData.quantization, 16),
-                         panel.plainText(modelData.family, 16),
-                         modelData.sizeVram > 0 ? (Number(modelData.sizeVram) / 1073741824).toFixed(1) + " GB gpu" : "",
-                         modelData.contextLength > 0 ? panel.widget.compact(modelData.contextLength) + " ctx" : ""]
-                    .filter(Boolean).join("  ·  ")
-                }
               }
-            }
-            Caption {
-              visible: residentRepeater.rows.length > panel.maxRows
-              text: "+ " + (residentRepeater.rows.length - panel.maxRows) + " more resident"
-              Layout.fillWidth: true
             }
 
             PanelSectionHeader {
@@ -2787,31 +3024,44 @@ Panel {
               fontFamily: panel.fontFamily
             }
 
-            SearchableDropdown {
-              id: modelPicker
+            GridLayout {
               Layout.fillWidth: true
-              label: "Installed Ollama model"
-              placeholderText: "Choose a model…"
-              fontFamily: panel.fontFamily
-              options: panel.localOptions
-              value: panel.selectedModel
-              onChanged: function(value) { panel.selectedModel = value }
-            }
+              columns: panel.cardsWrapped ? 2 : 1
+              columnSpacing: Style.space(6)
+              rowSpacing: Style.space(panel.tight(8, 6, 4))
 
-            RowLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(8)
-              Button {
-                text: panel.localBusy ? "Working…" : "Load & keep warm"
-                enabled: !panel.localBusy && panel.localOnline && panel.selectedModel !== ""
-                onClicked: panel.runLocalAction("load")
+              SearchableDropdown {
+                id: modelPicker
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                label: panel.cardsWrapped ? "" : "Installed Ollama model"
+                placeholderText: "Choose a model…"
+                fontFamily: panel.fontFamily
+                options: panel.localOptions
+                value: panel.selectedModel
+                onChanged: function(value) { panel.selectedModel = value }
               }
-              Button {
-                text: "Unload"
-                enabled: !panel.localBusy && panel.localOnline && panel.selectedModel !== ""
-                onClicked: panel.runLocalAction("unload")
+
+              RowLayout {
+                Layout.fillWidth: !panel.cardsWrapped
+                Layout.alignment: Qt.AlignVCenter
+                spacing: Style.space(panel.tight(8, 6, 4))
+                Button {
+                  text: panel.localBusy ? "Working…" : (panel.cardsWrapped ? "Load" : "Load & keep warm")
+                  enabled: !panel.localBusy && panel.localOnline && panel.selectedModel !== ""
+                  Layout.minimumWidth: 0
+                  clip: true
+                  onClicked: panel.runLocalAction("load")
+                }
+                Button {
+                  text: "Unload"
+                  enabled: !panel.localBusy && panel.localOnline && panel.selectedModel !== ""
+                  Layout.minimumWidth: 0
+                  clip: true
+                  onClicked: panel.runLocalAction("unload")
+                }
+                Item { visible: !panel.cardsWrapped; Layout.fillWidth: true }
               }
-              Item { Layout.fillWidth: true }
             }
 
             Caption {
@@ -2820,7 +3070,8 @@ Panel {
               text: panel.localNote
               color: panel.localState
               wrapMode: Text.WordWrap
-              elide: Text.ElideNone
+              maximumLineCount: panel.cardsWrapped ? 1 : 0
+              elide: panel.cardsWrapped ? Text.ElideRight : Text.ElideNone
             }
 
               Item { Layout.fillHeight: true }

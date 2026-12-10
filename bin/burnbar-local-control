@@ -13,6 +13,7 @@ import argparse
 import json
 import math
 import os
+import socket
 import subprocess
 import urllib.parse
 import urllib.request
@@ -23,6 +24,12 @@ MAX_MODELS = 128
 MAX_MODEL_NAME_LENGTH = 256
 MAX_FIELD_LENGTH = 64
 MAX_ERROR_LENGTH = 512
+PREPARE_SCRIPT = "/usr/local/bin/ollama-prepare.sh"
+
+NON_HTTP_SCHEMES = frozenset({
+    "file", "ftp", "ftps", "gopher", "data", "javascript",
+    "mailto", "ssh", "unix", "ws", "wss",
+})
 
 
 def bounded_text(value, limit: int) -> str:
@@ -32,12 +39,21 @@ def bounded_text(value, limit: int) -> str:
 
 
 def normalize_url(url: str) -> str:
-    url = url.strip()
+    raw = str(url or "")
+    if any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise ValueError("Ollama URL must not contain control characters")
+    url = raw.strip()
+    if not url or any(ord(c) <= 32 or ord(c) == 127 or c.isspace() for c in url):
+        raise ValueError("Ollama URL must not contain whitespace or control characters")
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme.lower() in ("http", "https") and not parsed.netloc:
-        raise ValueError("Ollama URL must use http or https with a host")
-    url = url if "://" in url else "http://" + url
-    parsed = urllib.parse.urlsplit(url)
+    if "://" not in url:
+        if parsed.scheme:
+            scheme_low = parsed.scheme.lower()
+            port_part = parsed.path.split("/", 1)[0]
+            if scheme_low in ("http", "https") or scheme_low in NON_HTTP_SCHEMES or not (port_part.isascii() and port_part.isdigit()):
+                raise ValueError("Ollama URL must use http or https with a host")
+        url = "http://" + url
+        parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
         raise ValueError("Ollama URL must use http or https with a host")
     try:
@@ -99,14 +115,46 @@ def ssh_host(value) -> str:
     return text
 
 
+_FQDN = None
+
+
+def fqdn_once() -> str:
+    global _FQDN
+    if _FQDN is None:
+        try:
+            _FQDN = socket.getfqdn().strip().rstrip(".").lower()
+        except OSError:
+            _FQDN = ""
+    return _FQDN
+
+
+def is_local_host(host: str) -> bool:
+    """True when --host is this machine, matching burnbar-local-status."""
+    name = str(host or "").strip().split("@")[-1].rstrip(".").lower()
+    if not name or name in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        short = socket.gethostname().strip().rstrip(".").lower()
+    except OSError:
+        return False
+    if name == short or name == short.split(".")[0]:
+        return True
+    return bool(name) and name == fqdn_once()
+
+
 def prepare(host: str) -> str:
     """Drop the page cache on the Ollama box before a load. Best effort: a
     box without the script, or without passwordless sudo, just loads the
     old way. Returns a note for the panel, empty when nothing to say."""
     if not host:
         return ""
-    command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "LogLevel=ERROR", "--", host,
-               "test -x /usr/local/bin/ollama-prepare.sh && sudo -n /usr/local/bin/ollama-prepare.sh"]
+    if is_local_host(host):
+        if not os.access(PREPARE_SCRIPT, os.X_OK):
+            return ""
+        command = ["sudo", "-n", PREPARE_SCRIPT]
+    else:
+        command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "LogLevel=ERROR", "--", host,
+                   "[ ! -x /usr/local/bin/ollama-prepare.sh ] || sudo -n /usr/local/bin/ollama-prepare.sh"]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=False)
     except (OSError, subprocess.SubprocessError) as error:
@@ -144,8 +192,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["list", "load", "unload"])
     parser.add_argument("model", nargs="?")
-    parser.add_argument("--url", default=os.environ.get("OLLAMA_HOST", "http://nano:11434"))
-    parser.add_argument("--host", default=os.environ.get("BURNBAR_LOCAL_HOST", "nano"))
+    parser.add_argument("--url", default=os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434")
+    parser.add_argument("--host", default=os.environ.get("BURNBAR_LOCAL_HOST") or "localhost")
     args = parser.parse_args()
     try:
         if args.action == "list":
@@ -170,7 +218,14 @@ def main() -> int:
                 details = item.get("details")
                 details = details if isinstance(details, dict) else {}
                 size = item.get("size", 0)
-                size = min(max(int(size), 0), 10**16) if isinstance(size, (int, float)) else 0
+                if isinstance(size, bool):
+                    size = 0
+                elif isinstance(size, int):
+                    size = min(max(size, 0), 10**16)
+                elif isinstance(size, float) and math.isfinite(size):
+                    size = min(max(int(size), 0), 10**16)
+                else:
+                    size = 0
                 models.append({"name": name, "loaded": name in loaded_names,
                                "size": size,
                                "parameters": bounded_text(details.get("parameter_size"), MAX_FIELD_LENGTH),

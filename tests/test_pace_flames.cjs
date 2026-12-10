@@ -115,5 +115,5 @@ test('the burn does not drop to nothing on the half hour', () => {
   // At the end of the bucket only the current one is left.
   assert.equal(ctx.burnNow(0.2, 0.8, 1), 0.2);
   // An unknown position in the bucket counts as its end, never as its start.
-  assert.equal(ctx.burnNow(0.2, 0.8, NaN), 0.8);
+  assert.equal(ctx.burnNow(0.2, 0.8, NaN), 0.2);
 });

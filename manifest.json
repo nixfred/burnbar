@@ -38,8 +38,14 @@
     "allowMultiple": false,
     "defaultSection": "center",
     "defaults": {
-      "width": 158,
-      "stretch": true,
+      "width": 150,
+      "stretch": false,
+      "look": "strip",
+      "hero": "budget",
+      "glow": "pace",
+      "advice": true,
+      "showSession": false,
+      "maxPerLane": 10,
       "maxWidth": 2400,
       "stretchGap": 14,
       "bars": 12,
@@ -47,6 +53,7 @@
       "refreshIntervalSec": 5,
       "limitsRefreshSec": 300,
       "showGauges": true,
+      "showAccounts": true,
       "showLocal": true,
       "localCells": 9,
       "localRefreshMs": 2500,
@@ -54,11 +61,10 @@
       "ollamaUrl": "http://127.0.0.1:11434",
       "localHost": "localhost",
       "meterUnit": "ollama-meter",
-      "emberFlicker": true,
-      "sparks": true,
+      "hexUrl": "",
       "themeColors": true,
-      "showAccounts": true,
-      "hexUrl": ""
+      "emberFlicker": true,
+      "sparks": true
     },
     "schema": [
       {
@@ -112,15 +118,17 @@
         "key": "showSession",
         "type": "boolean",
         "label": "Show 5-hour session windows",
-        "description": "Off by default: Claude's 5-hour window still appears on its card and the strip whenever it is the one about to run out. On lists every 5-hour window all the time."
+        "description": "Off by default: Claude's 5-hour window still appears on its card and the strip whenever it is the one about to run out. On lists every 5-hour window all the time.",
+        "defaultValue": false
       },
       {
         "key": "maxPerLane",
         "type": "integer",
         "label": "Max per lane (0.1 in)",
-        "description": "Physical width the strip may take for each visible lane (Claude, Codex, Grok, local), in tenths of an inch. 10 = 1 inch per lane. It still shrinks below this when the bar is crowded.",
+        "description": "Physical width the strip may take for each visible lane (Claude, Codex, Grok, Kimi, Zcode, Google Antigravity (agy), local), in tenths of an inch. 10 = 1 inch per lane. It still shrinks below this when the bar is crowded.",
         "min": 2,
-        "max": 40
+        "max": 40,
+        "defaultValue": 10
       },
       {
         "key": "maxWidth",
@@ -170,7 +178,7 @@
         "key": "limitsRefreshSec",
         "type": "integer",
         "label": "Plan-limit refresh (seconds)",
-        "description": "How often Burn Bar asks Omarchy's own usage collectors for fresh Claude and Codex plan limits. Grok limits are read from ~/.grok/logs/unified.jsonl on each collect.",
+        "description": "How often Burn Bar asks Omarchy's own usage collectors for fresh Claude, Codex, and Google Antigravity (agy) plan limits. Grok limits are read from ~/.grok/logs/unified.jsonl and Kimi limits from its usage endpoint on each collect; Zcode is burn-only.",
         "min": 60,
         "max": 3600,
         "defaultValue": 300
@@ -246,7 +254,7 @@
         "key": "hexUrl",
         "type": "string",
         "label": "Shared Ollama box URL (hex)",
-        "description": "A shared Ollama box this machine only calls over HTTP, such as http://hex:11434. Its tokens are counted from the request log the calling wrapper writes and always count toward the offload share; this URL only lets Burn Bar ask the box which model is warm. Leave empty to never touch the network for it.",
+        "description": "A shared Ollama box this machine only calls over HTTP, such as http://hex:11434. Its tokens are counted from the request log the calling wrapper writes and always count toward the offload share; this URL lets Burn Bar query /api/ps, /api/tags, /api/version, and /_meter/usage when available. Leave empty to never touch the network for it.",
         "defaultValue": ""
       },
       {

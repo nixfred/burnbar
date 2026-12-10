@@ -75,6 +75,28 @@ class AmdTelemetryTests(unittest.TestCase):
         (self.device / "vendor").write_text("0x8086\n")
         self.assertEqual(self.probe(), ({}, "AMD DRM device not found"))
 
+    def test_power1_input_fallback_when_power1_average_absent(self):
+        (self.device / "gpu_busy_percent").write_text("50\n")
+        (self.hw / "power1_input").write_text("12500000\n")
+        fields, error = self.probe()
+        self.assertEqual(error, "")
+        self.assertEqual(fields["powerW"], 12.5)
+
+    def test_scans_second_amd_card_when_first_lacks_busy_counter(self):
+        # card1 (self.device) has vendor 0x1002 but no gpu_busy_percent; card2 has it.
+        card2 = self.root / "card2/device"
+        card2.mkdir(parents=True)
+        (card2 / "vendor").write_text("0x1002\n")
+        (card2 / "gpu_busy_percent").write_text("72\n")
+        hw2 = card2 / "hwmon/hwmon3"
+        hw2.mkdir(parents=True)
+        (hw2 / "name").write_text("amdgpu\n")
+        (hw2 / "temp1_input").write_text("60000\n")
+        fields, error = self.probe()
+        self.assertEqual(error, "")
+        self.assertEqual(fields["gpu"], 72.0)
+        self.assertEqual(fields["tempC"], 60.0)
+
 
 if __name__ == "__main__":
     unittest.main()

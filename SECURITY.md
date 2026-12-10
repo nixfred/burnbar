@@ -10,10 +10,17 @@ desktop session. Review the source and the commit you intend to install.
 file under:
 
 - `~/.claude/projects/**/*.jsonl`: your complete Claude Code conversations
-- `~/.grok/sessions/**/updates.jsonl` and `~/.grok/logs/unified.jsonl`, Grok Build/CLI session updates and billing snapshots
+- `~/.grok/sessions/**/updates.jsonl` and `~/.grok/logs/unified.jsonl`: Grok Build/CLI session updates and billing snapshots
+- `~/.config/Grok Bot/sand-client-persistence` (`GROK_BOT_STORE` overrides): the Grok Bot desktop app store, read for its `weekly-usage.cache` slice (weekly quota percent, reset time, and plan name)
 - `~/.codex/sessions/**/rollout-*.jsonl`: your complete Codex sessions
-- `~/.zcode/cli/rollout/**.jsonl`: your complete Zcode model input/output
+- `~/.zcode/cli/rollout/model-io-*.jsonl`: your complete Zcode model input/output
   records, prompts included
+- `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` (`AGY_DIR` overrides `~/.gemini/antigravity-cli`): your complete Google Antigravity CLI session transcripts
+
+It also reads `~/.local/state/omarchy/agents/usage/` (`claude.json`, `codex.json`,
+`agy.json`) for plan limits, tier, and Antigravity's signed-in account display name,
+and `~/.local/state/omarchy/burnbar/local-usage.jsonl` (`BURNBAR_LOCAL_LEDGER`
+overrides) if an external caller logs non-Ollama local or shared-box turns.
 
 These files contain your prompts, the assistant's replies, and the contents of
 files you worked on. There is no way to count per-turn tokens without reading
@@ -23,7 +30,10 @@ are not comfortable with a bar widget opening those files, do not install this.
 **It also opens each tool's login file to read who is signed in**, so a card can
 name the account it is measuring: `~/.claude.json` (only its `oauthAccount`
 block), `~/.codex/auth.json` and `$GROK_HOME/auth.json` (default `~/.grok`).
-Those files also hold OAuth access and refresh tokens. Burn Bar parses the file,
+Antigravity's signed-in display name (`accountName`) is read from
+`~/.local/state/omarchy/agents/usage/agy.json` written by `omarchy-agent-usage-agy`;
+Burn Bar never reads Google Antigravity OAuth tokens directly.
+The login files above also hold OAuth access and refresh tokens. Burn Bar parses the file,
 takes one display field (the email, else a name; for Codex the claim inside the
 ID token, which it decodes without verifying because it only labels a card), and
 lets go of the rest. A token is never copied, logged, sent anywhere or written to
@@ -72,15 +82,22 @@ own. Four things do generate network traffic, and you should know all four:
 
 1. **Omarchy's usage collectors, which Burn Bar triggers.** Every
    `limitsRefreshSec` seconds (default 300), on panel open and on refresh,
-   Burn Bar runs `omarchy-agent-usage-update --limits-only claude codex`.
-   That is Omarchy's own command, the same one the stock agents panel runs.
-   Its Claude collector contacts **Anthropic's OAuth usage endpoint** with the
-   sign-in Claude Code already saved on this machine; its Codex collector asks
-   the Codex app-server over a local pipe (which may itself talk to OpenAI).
-   Burn Bar never reads, holds or sends either credential. If you do not want
-   this traffic, do not install Burn Bar; there is no setting that disables
-   it, because without it the plan limits it shows would be hours stale.
-2. **The Ollama box**, only when a compute GPU was detected. HTTP to
+   Burn Bar runs `omarchy-agent-usage-update --limits-only` for whichever of
+   `claude`, `codex`, and `agy` are present on this machine (falling back to
+   `/usr/share/omarchy/bin/omarchy-agent-usage-update --limits-only agy` when
+   `omarchy-agent-usage-agy` lives under `/usr/share/omarchy/bin` rather than
+   `OMARCHY_PATH`). That is Omarchy's own command, the same one the stock
+   agents panel runs. Its Claude collector contacts **Anthropic's OAuth usage
+   endpoint** with the sign-in Claude Code already saved on this machine; its
+   Codex collector asks the Codex app-server over a local pipe (which may itself
+   talk to OpenAI); its Antigravity collector (`omarchy-agent-usage-agy`)
+   contacts **Google's Antigravity quota endpoint** using the sign-in
+   Antigravity already saved. Burn Bar never reads, holds or sends those
+   credentials itself. If you do not want this traffic, do not install Burn Bar;
+   there is no setting that disables it, because without it the plan limits it
+   shows would be hours stale.
+2. **The Ollama box**, only when a compute GPU was detected and `ollamaUrl` does
+   not point at the same box as `hexUrl`. HTTP to
    `ollamaUrl` (default `http://127.0.0.1:11434`) and, if `localHost` is
    another machine, ssh to that host. Both go wherever your settings and
    your ssh config point.
@@ -96,12 +113,25 @@ own. Four things do generate network traffic, and you should know all four:
    | `bin/burnbar-local-control unload` | `POST /api/generate` | Evict the model you picked (`keep_alive: 0`) |
 
 3. **Kimi's API**, only when `KIMI_API_KEY` is set (in the environment or in
-   `~/.env`). `GET {KIMI_BASE_URL}/me`, by default `https://api.kimi.com/coding/v1/me`,
-   about twice a day, for the plan tier and the email or nickname of the key's
-   owner (the account named on the Kimi card); and `GET .../usages` about every
-   four minutes for the quota. The key goes in an `Authorization` header, never
-   on a command line, and is never written to disk by Burn Bar.
-4. Nothing else.
+   `~/.env`). `bin/burnbar-collect` makes HTTPS `GET {KIMI_BASE_URL}/me`, by
+   default `https://api.kimi.com/coding/v1/me`, about twice a day, for the plan
+   tier and the email or nickname of the key's owner (the account named on the
+   Kimi card); and `GET .../usages` about every four minutes for the quota (with
+   a 5-minute backoff after empty or failed answers). The key goes in an
+   `Authorization` header, never on a command line, and is never written to disk
+   by Burn Bar.
+4. **A shared Ollama box (`hexUrl`)**, only when `hexUrl` (or `BURNBAR_HEX_URL`)
+   is set (empty by default). From `bin/burnbar-collect`, with a 3-second
+   timeout per request:
+   - `GET {hexUrl}/api/ps` at most every 30 seconds for resident models, VRAM
+     size, context length, and expiry
+   - `GET {hexUrl}/api/tags` and `GET {hexUrl}/api/version` at most every 10
+     minutes for installed model count, disk total, and Ollama version
+   - `GET {hexUrl}/_meter/usage?window=MINUTES&buckets=24` at most every 30
+     seconds while the box is online for all-client token counts, model split,
+     and client split (plain Ollama returns 404 and the card falls back to
+     this-machine counts)
+   Leave `hexUrl` empty and Burn Bar makes no network requests for it.
 
 The Ollama URL is validated (http/https with a host, no query or fragment)
 before use, responses are capped at 1 MiB, model counts and string fields are
@@ -116,10 +146,16 @@ timer tick.
 
 | Path | Contents |
 |---|---|
-| `~/.local/state/omarchy/burnbar/history.json` | Bucketed token totals, per-agent splits, model names, plan-limit percentages, and per subscription the label of the signed-in account (an email or a name, at most 80 printable characters) |
-| `~/.local/state/omarchy/burnbar/kimi-plan.json` | Kimi's plan tier, the email or nickname of the key's owner from Kimi's `/me`, and when it was fetched |
-| `~/.local/state/omarchy/burnbar/scan-cache.json` | Per transcript file: size, mtime, byte offset, a 48-byte fingerprint of the bytes before that offset, the extracted numeric points (timestamp, counts, model name, Claude `message.id`), and for Codex the last cumulative counter. For the meter journal: the last cursor and the points |
+| `~/.local/state/omarchy/burnbar/history.json` | Bucketed token totals, per-agent splits, model names, plan-limit percentages, shared-box fleet summary, and per subscription the label of the signed-in account (an email or a name, at most 80 printable characters) |
+| `~/.local/state/omarchy/burnbar/scan-cache.json` | Per transcript file: size, mtime, byte offset, a 48-byte fingerprint of the bytes before that offset, the extracted numeric points (timestamp, counts, model name, Claude `message.id` or Zcode `requestId`), and for Codex the last cumulative counter. For the meter journal: the last cursor and the points |
 | `~/.local/state/omarchy/burnbar/collect.lock` | Empty; held while a collector runs so two never race |
+| `~/.local/state/omarchy/burnbar/kimi-plan.json` | Kimi's plan tier, the email or nickname of the key's owner from Kimi's `/me`, and when it was fetched |
+| `~/.local/state/omarchy/burnbar/kimi-usage.json` | Cached Kimi quota windows from `/usages` and when they were measured |
+| `~/.local/state/omarchy/burnbar/kimi-plan.tried`, `kimi-usage.tried` | Backoff timestamps written when a Kimi API call fails or returns empty so retries wait 5 minutes instead of firing every tick; removed once a request succeeds |
+| `~/.local/state/omarchy/burnbar/limit-samples.jsonl` | Append-only timestamped plan-limit percentage samples (pruned after 40 days and thinned on rewrite) used to compute burn rate, projections, and burndown curves |
+| `~/.local/state/omarchy/burnbar/pace-ack.json` | Written by `BarWidget.qml` when you click a pace-warning chip to dismiss it; stores the window key, reset timestamp, and acknowledged pace stage across shell restarts |
+| `~/.local/state/omarchy/burnbar/hex-probe.json` | Cached `/api/ps`, `/api/tags`, `/api/version`, and `/_meter/usage` probe results for `hexUrl` (never stores prompts or replies) |
+| `~/.local/state/omarchy/burnbar/hex-samples.jsonl` | Append-only resident-memory and warm-model samples from `hexUrl` (trimmed when over 400 KB) used to plot box memory over time and count model swaps |
 
 `scan-cache.json` keys on absolute transcript paths, which include your project
 directory names. It is written with your account's default permissions under
@@ -140,29 +176,37 @@ then restarts Ollama. The rollback is in the script's header.
 Three scripts of its own, all `python3`, all as your user, all from the
 plugin's own `bin/` directory, plus one Omarchy command:
 
-- `omarchy-agent-usage-update --limits-only claude codex`, every
-  `limitsRefreshSec` seconds (default 300), on panel open, and on refresh.
-  This is Omarchy's own collector, not Burn Bar's. It is what the stock agents
-  panel runs, and it is the only thing that produces the plan-limit records
-  Burn Bar reads. Its Claude collector contacts Anthropic's OAuth usage
-  endpoint with the sign-in Claude Code already saved, and its Codex collector
-  asks the Codex app-server over a local pipe. Burn Bar never reads, holds or
-  sends either credential itself; if the command is not present the limits
-  simply show their age. It is launched through `bash -c` under `setsid` so
-  that the 60-second watchdog can terminate the whole process group, not just
-  the wrapper. Burn Bar also reads (never writes) the collector's probe cache
-  at `~/.cache/omarchy/agent-usage/claude-limits.json` for the time of the
-  last successful measurement.
+- `omarchy-agent-usage-update --limits-only` for whichever of `claude`, `codex`,
+  and `agy` are present (with a fallback to
+  `/usr/share/omarchy/bin/omarchy-agent-usage-update --limits-only agy` when
+  needed), every `limitsRefreshSec` seconds (default 300), on panel open, and on
+  refresh. This is Omarchy's own collector, not Burn Bar's. It is what the stock
+  agents panel runs, and it is the only thing that produces the Claude, Codex,
+  and Antigravity plan-limit records Burn Bar reads. Its Claude collector
+  contacts Anthropic's OAuth usage endpoint with the sign-in Claude Code already
+  saved, its Codex collector asks the Codex app-server over a local pipe, and
+  its Antigravity collector contacts Google's Antigravity quota endpoint with
+  Antigravity's saved sign-in. Burn Bar never reads, holds or sends those
+  credentials itself; if the command is not present the limits simply show their
+  age. It is launched through `bash -c` under `setsid` so that the 60-second
+  watchdog can terminate the whole process group, not just the wrapper. Burn Bar
+  also reads (never writes) the collector's probe cache at
+  `~/.cache/omarchy/agent-usage/claude-limits.json` for the time of the last
+  successful measurement on older Omarchy builds.
 
 Burn Bar's own scripts:
 
-- `burnbar-collect` on the refresh timer. It takes no input from the network
-  and no input from the widget beyond two integers (window length and bucket
-  count) clamped to fixed ranges, the ssh host (128 characters, after `--`)
-  and the meter unit name (64 characters, shell-quoted into the remote
-  command). It runs `ssh` to the box for `journalctl` and, on a cold read
-  that finds nothing, `systemctl show` to tell a quiet meter from a missing
-  one. A run that exceeds 30 seconds is killed by a watchdog.
+- `burnbar-collect` on the refresh timer. It takes bounded arguments from the
+  service: two integers (window length and bucket count) clamped to fixed
+  ranges, the ssh host (128 characters, after `--`), the meter unit name (64
+  characters, shell-quoted into the remote command), and the optional `hexUrl`
+  (256 characters, http/https only). It reads local transcripts, usage records,
+  the Grok Bot store, and `local-usage.jsonl`; runs `ssh` to the Ollama box for
+  `journalctl` (and `systemctl show` on a cold empty read) when local GPU
+  collection is enabled; makes HTTPS `GET` requests to Kimi's `/me` and
+  `/usages` endpoints when `KIMI_API_KEY` is configured; and makes HTTP `GET`
+  requests to `hexUrl` (`/api/ps`, `/api/tags`, `/api/version`, `/_meter/usage`)
+  when `hexUrl` is set. A run that exceeds 75 seconds is killed by a watchdog.
 - `burnbar-local-status` on the local poll timer: two HTTP calls and one
   `ssh` running a fixed `sh -c` snippet that only reads files. A run over 15
   seconds is killed.

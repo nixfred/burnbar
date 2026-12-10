@@ -1,0 +1,757 @@
+// Regression suite for all verified BarWidget.qml audit fixes (BAR-1..BAR-18,
+// SVC-6 BarWidget half, PNL-10 focus hardening, and Service.qml settingsSynced
+// contract). Extracts functions and QML bindings directly from BarWidget.qml
+// and executes them in plain Node.js without a live Qt renderer.
+const { test } = require('node:test');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+
+const qml = fs.readFileSync('BarWidget.qml', 'utf8');
+
+function extractFn(name) {
+  const start = qml.indexOf('function ' + name + '(');
+  assert.ok(start >= 0, 'expected to find function ' + name);
+  let depth = 0, i = qml.indexOf('{', start);
+  assert.ok(i > 0, 'no body for ' + name);
+  for (let j = i; j < qml.length; j++) {
+    if (qml[j] === '{') depth++;
+    else if (qml[j] === '}') {
+      depth--;
+      if (depth === 0) return qml.slice(start, j + 1);
+    }
+  }
+  throw new Error('unbalanced braces in ' + name);
+}
+
+function extractPropBlock(name) {
+  const re = new RegExp('readonly property (?:var|real|int|bool|string) ' + name + ':\\s*\\{');
+  const m = re.exec(qml);
+  assert.ok(m, 'expected to find property block ' + name);
+  let depth = 0, i = qml.indexOf('{', m.index);
+  for (let j = i; j < qml.length; j++) {
+    if (qml[j] === '{') depth++;
+    else if (qml[j] === '}') {
+      depth--;
+      if (depth === 0) return qml.slice(i, j + 1);
+    }
+  }
+  throw new Error('unbalanced braces in property ' + name);
+}
+
+function extractPropExpr(name) {
+  const re = new RegExp('readonly property (?:var|real|int|bool|string) ' + name + ': ([\\s\\S]*?)(?=\\n\\s*(?:readonly property|property |function |on[A-Z]|\\/\\/|Timer|Item|Rectangle|Repeater|Connections|FileView|Component|QuotaGauge|ThermalLane|\\})|$)');
+  const m = re.exec(qml);
+  assert.ok(m, 'expected to find property expr ' + name);
+  return m[1].trim();
+}
+
+function evalBindings(source, ctx) {
+  for (const match of source.matchAll(/readonly property (?:real|int|bool|string) (\w+): ([\s\S]*?)(?=\n\s*(?:readonly property|function |\/\/)|$)/g)) {
+    ctx[match[1]] = vm.runInNewContext(match[2], ctx);
+  }
+}
+
+const HOUR = 3600e3, DAY = 24 * HOUR, WEEK = 7 * DAY;
+const NOW = 1_800_000_000_000;
+
+// ── Cross-file contract & BAR-16 ────────────────────────────────────────────
+
+test('Service.qml contract: syncServiceSettings sets settings and settingsSynced, onSvcChanged calls pushBuckets', () => {
+  const ctx = { svc: { settings: null, settingsSynced: false }, settings: { bars: 24, width: 180 } };
+  vm.createContext(ctx);
+  vm.runInContext(extractFn('syncServiceSettings'), ctx);
+  ctx.syncServiceSettings();
+  assert.deepEqual(ctx.svc.settings, { bars: 24, width: 180 });
+  assert.equal(ctx.svc.settingsSynced, true);
+
+  // Null settings still produces an object and marks synced.
+  ctx.svc = { settings: null, settingsSynced: false };
+  ctx.settings = null;
+  ctx.syncServiceSettings();
+  assert.deepEqual(Object.assign({}, ctx.svc.settings), {});
+  assert.equal(ctx.svc.settingsSynced, true);
+
+  // Null svc is a safe no-op.
+  ctx.svc = null;
+  ctx.syncServiceSettings();
+
+  // BAR-16: onSvcChanged syncs settings AND pushes requested bucket count.
+  assert.match(qml, /onSvcChanged:\s*\{\s*syncServiceSettings\(\);\s*pushBuckets\(\)\s*\}/);
+
+  // Required invariants checked by tests/test.sh and Qt 6.12 hygiene.
+  assert.ok(qml.includes('boundedInt("bars", 12, 6, 240)'));
+  assert.ok(qml.includes('boundedInt("localCells", 9, 4, 20)'));
+  assert.ok(qml.includes('sameBoxAsHex'));
+  assert.ok(qml.includes('accountLine'));
+  assert.doesNotMatch(qml, /(?<!Commons\.)\bColor\./);
+});
+
+// ── BAR-1 & BAR-2: measureStretch & slotMinWidth ────────────────────────────
+
+function makeStretchCtx(opts = {}) {
+  const scale = opts.scale || 1;
+  const rootObj = { id: 'root' };
+  const slots = (opts.slots || []).map(s => {
+    const activeItem = s.isRoot ? rootObj : (s.activeItem || { visible: true });
+    return {
+      region: s.region,
+      moduleName: s.moduleName || '',
+      implicitWidth: s.implicitWidth || 0,
+      activeItem,
+      mapToItem: () => ({ x: s.x, y: 0 }),
+    };
+  });
+  const ctx = {
+    root: rootObj,
+    stretch: opts.stretch !== undefined ? opts.stretch : true,
+    vertical: opts.vertical || false,
+    bar: {
+      width: opts.barWidth || 1600,
+      moduleSlots: slots,
+      mapToItem: () => ({ x: 0, y: 0 }),
+    },
+    Style: { spaceReal: n => n * scale, space: n => Math.round(n * scale) },
+    maxWidth: opts.maxWidth || 2400,
+    minWidthForCells: opts.minWidthForCells || 110,
+    comfortWidth: opts.comfortWidth || 140,
+    configuredWidth: opts.configuredWidth || 150,
+    laneCount: opts.laneCount || 3,
+    maxPerLaneTenths: opts.maxPerLaneTenths || 40,
+    stretchGap: opts.stretchGap !== undefined ? opts.stretchGap : 14,
+    stretchedWidth: opts.stretchedWidth !== undefined ? opts.stretchedWidth : 150 * scale,
+    mapToItem: () => ({ x: opts.originX !== undefined ? opts.originX : 200, y: 0 }),
+    pixelsPerInch: () => opts.dpi || 96,
+  };
+  vm.createContext(ctx);
+  for (const fn of ['slotStretches', 'slotCap', 'slotMinWidth', 'laneCapPx', 'measureStretch']) {
+    vm.runInContext(extractFn(fn), ctx);
+  }
+  return ctx;
+}
+
+test('BAR-1: center and right regions hold fixed Style.spaceReal(configuredWidth) without feedback loops', () => {
+  for (const region of ['center', 'right']) {
+    const ctx = makeStretchCtx({
+      scale: 1.5,
+      configuredWidth: 160,
+      stretchedWidth: 420,
+      originX: 900,
+      slots: [
+        { region, isRoot: true, x: 900 },
+        { region: 'center', x: 950, implicitWidth: 100 },
+        { region: 'right', x: 1400, implicitWidth: 80 },
+      ],
+    });
+    ctx.measureStretch();
+    assert.equal(ctx.stretchedWidth, 240, `${region} should reset to 160 * 1.5`);
+  }
+});
+
+test('BAR-1: left region accounts for visible non-stretching siblings between partnerX and origin.x', () => {
+  const ctx = makeStretchCtx({
+    scale: 1,
+    originX: 300,
+    stretchGap: 14,
+    minWidthForCells: 110,
+    comfortWidth: 140,
+    maxPerLaneTenths: 40,
+    slots: [
+      { region: 'left', x: 10, implicitWidth: 40, activeItem: { visible: true } },   // before partner: NOT subtracted
+      { region: 'left', x: 60, moduleName: 'beatdeck', activeItem: { visible: true, stretch: true, stretchMinWidth: 96 } },
+      { region: 'left', x: 220, implicitWidth: 50, activeItem: { visible: true } },  // between partner & root: subtracted!
+      { region: 'left', x: 260, implicitWidth: 30, activeItem: { visible: false } }, // hidden: NOT subtracted
+      { region: 'left', isRoot: true, x: 300 },
+      { region: 'left', x: 460, implicitWidth: 20, activeItem: { visible: true } },  // trailing: subtracted!
+      { region: 'center', x: 700, implicitWidth: 100 },
+    ],
+  });
+  ctx.measureStretch();
+  // hole = 700 - 60 - 50 (between) - 20 (trailing) - 14 (gap) = 556
+  // extra = 556 - 110 - 96 = 350 -> next = 110 + 350 / 2 = 285
+  assert.equal(ctx.stretchedWidth, 285);
+});
+
+test('BAR-2: slotMinWidth scales all branches via Style.spaceReal', () => {
+  const ctx = makeStretchCtx({ scale: 1.5 });
+  assert.equal(ctx.slotMinWidth({ stretchMinWidth: 100 }), 150);
+  assert.equal(ctx.slotMinWidth({ configuredWidth: 120 }), 180);
+  assert.equal(ctx.slotMinWidth({}), 144);
+});
+
+test('BAR-2: extra < 0 proportional share is not clobbered to hole - partnerMin or zero', () => {
+  // Scale 1.5: ourMin = 165, partnerMin = 144 (sum 309). hole = 214 (extra = -95 < 0).
+  const ctx = makeStretchCtx({
+    scale: 1.5,
+    originX: 250,
+    stretchGap: 10,
+    minWidthForCells: 110,
+    comfortWidth: 140,
+    stretchedWidth: 220,
+    slots: [
+      { region: 'left', x: 100, moduleName: 'beatdeck', activeItem: { visible: true, stretch: true, stretchMinWidth: 96 } },
+      { region: 'left', isRoot: true, x: 250 },
+      { region: 'center', x: 329, implicitWidth: 100 }, // hole = 329 - 100 - 15 (10*1.5) = 214
+    ],
+  });
+  ctx.measureStretch();
+  const expected = Math.round(214 * 165 / (165 + 144)); // 114, NOT 214 - 144 = 70!
+  assert.equal(ctx.stretchedWidth, expected);
+
+  // Extreme squeeze where hole < partnerMin: previously produced 0 and froze at old stretchedWidth!
+  const squeezed = makeStretchCtx({
+    scale: 1,
+    originX: 160,
+    stretchGap: 0,
+    minWidthForCells: 110,
+    comfortWidth: 140,
+    stretchedWidth: 300,
+    slots: [
+      { region: 'left', x: 100, moduleName: 'beatdeck', activeItem: { visible: true, stretch: true, stretchMinWidth: 120 } },
+      { region: 'left', isRoot: true, x: 160 },
+      { region: 'center', x: 210, implicitWidth: 80 }, // hole = 110 < partnerMin (120)
+    ],
+  });
+  squeezed.measureStretch();
+  assert.equal(squeezed.stretchedWidth, Math.round(110 * 110 / 230)); // 53, not frozen at 300
+});
+
+// ── BAR-3 & BAR-12: mirroring, energy, laneBurn, waves, pulse gating ────────
+
+test('BAR-3 & BAR-12: codex/grok mirroring, energy, and laneBurn agree for every layout', () => {
+  const buckets = [
+    { t: NOW - 3 * 1800e3, claude: 1000, codex: 1000, grok: 1000, kimi: 0, zcode: 0, agy: 0 },
+    { t: NOW - 2 * 1800e3, claude: 2000, codex: 2000, grok: 2000, kimi: 0, zcode: 0, agy: 0 },
+    { t: NOW - 1 * 1800e3, claude: 3000, codex: 3000, grok: 3000, kimi: 0, zcode: 0, agy: 0 },
+    { t: NOW,              claude: 150000, codex: 150000, grok: 150000, kimi: 0, zcode: 0, agy: 0 },
+  ];
+
+  function evalState(flags) {
+    const root = Object.assign({
+      broken: false,
+      buckets,
+      cellCount: 4,
+      claudeRef: 150000, codexRef: 150000, grokRef: 150000, kimiRef: 150000, zcodeRef: 150000, agyRef: 150000,
+      showClaude: false, showCodex: false, showGrok: false, showKimi: false, showZcode: false, showAgy: false,
+      showLocal: false, localOnline: false,
+      svc: { bucketMinutes: 30 },
+    }, flags);
+    root.cloudAgents = (root.showClaude ? 1 : 0) + (root.showCodex ? 1 : 0) + (root.showGrok ? 1 : 0)
+      + (root.showKimi ? 1 : 0) + (root.showZcode ? 1 : 0) + (root.showAgy ? 1 : 0);
+    root.codexMirrored = root.showClaude && root.showCodex;
+    root.grokAsRight = root.showGrok && root.showClaude && !root.showCodex;
+    const ctx = { root, svc: root.svc };
+    vm.createContext(ctx);
+    for (const fn of ['norm', 'claudeLevel', 'codexLevel', 'grokLevel', 'kimiLevel', 'zcodeLevel', 'agyLevel', 'localLevel', 'burnNow', 'laneBurn']) {
+      vm.runInContext(extractFn(fn), ctx);
+      root[fn] = ctx[fn];
+    }
+    const energy = vm.runInContext(extractPropExpr('energy'), ctx);
+    return { ctx, root, energy };
+  }
+
+  // Codex alone (BAR-3): not mirrored, newest at cellCount - 1 = 3.
+  const solo = evalState({ showCodex: true });
+  assert.equal(solo.root.codexMirrored, false);
+  assert.equal(solo.ctx.codexLevel(3), 1);
+  assert.ok(solo.ctx.codexLevel(0) < 0.2);
+  assert.equal(solo.energy, 1, 'energy must read newest cell when Codex is alone');
+  assert.equal(solo.ctx.laneBurn('codex', NOW + 1800e3), 1);
+
+  // Codex + Grok without Claude (BAR-12): Codex NOT mirrored!
+  const cxGrok = evalState({ showCodex: true, showGrok: true });
+  assert.equal(cxGrok.root.codexMirrored, false);
+  assert.equal(cxGrok.root.grokAsRight, false);
+  assert.equal(cxGrok.ctx.codexLevel(3), 1);
+  assert.equal(cxGrok.ctx.grokLevel(3), 1);
+  assert.equal(cxGrok.energy, 1);
+  assert.equal(cxGrok.ctx.laneBurn('codex', NOW + 1800e3), 1);
+
+  // Claude + Codex: Codex IS mirrored (newest at 0).
+  const pair = evalState({ showClaude: true, showCodex: true });
+  assert.equal(pair.root.codexMirrored, true);
+  assert.equal(pair.ctx.codexLevel(0), 1);
+  assert.ok(pair.ctx.codexLevel(3) < 0.2);
+  assert.equal(pair.energy, 1);
+  assert.equal(pair.ctx.laneBurn('codex', NOW + 1800e3), 1);
+
+  // Claude + Grok without Codex (grokAsRight): Grok IS mirrored (newest at 0).
+  const clGrok = evalState({ showClaude: true, showGrok: true });
+  assert.equal(clGrok.root.grokAsRight, true);
+  assert.equal(clGrok.ctx.grokLevel(0), 1);
+  assert.ok(clGrok.ctx.grokLevel(3) < 0.2);
+  assert.equal(clGrok.energy, 1);
+  assert.equal(clGrok.ctx.laneBurn('grok', NOW + 1800e3), 1);
+
+  // Unused grokAsLeft removed, pulse handlers/waves gated, under-glow includes all flashes.
+  assert.doesNotMatch(qml, /\bgrokAsLeft\b/);
+  assert.match(qml, /enabled:\s*!root\.flames\s*&&\s*root\.visible/);
+  for (const [sig, show] of [
+    ['onClaudePulseChanged', 'showClaude'], ['onCodexPulseChanged', 'showCodex'],
+    ['onGrokPulseChanged', 'showGrok'], ['onKimiPulseChanged', 'showKimi'],
+    ['onZcodePulseChanged', 'showZcode'], ['onAgyPulseChanged', 'showAgy'],
+    ['onLocalPulseChanged', 'showLocal'],
+  ]) {
+    assert.match(qml, new RegExp(sig + '\\(\\)\\s*\\{\\s*if\\s*\\(root\\.visible\\s*&&\\s*root\\.' + show + '\\)'));
+  }
+  assert.match(qml, /Math\.max\(root\.claudeFlash,\s*root\.codexFlash,\s*root\.grokFlash,\s*root\.kimiFlash,\s*root\.zcodeFlash,\s*root\.agyFlash,\s*root\.localFlash\)/);
+  assert.match(qml, /id:\s*codexWave[\s\S]*?visible:\s*root\.visible\s*&&\s*root\.showCodex\s*&&\s*root\.codexFlash\s*>\s*0\.01/);
+  assert.match(qml, /id:\s*codexWave[\s\S]*?codexLane\.newestLast\s*\?\s*\(1\s*-\s*root\.codexWave\)\s*:\s*root\.codexWave/);
+  assert.match(qml, /id:\s*grokWave[\s\S]*?visible:\s*root\.visible\s*&&\s*root\.showGrok\s*&&\s*root\.grokFlash\s*>\s*0\.01/);
+  assert.match(qml, /id:\s*grokWave[\s\S]*?grokLane\.newestLast\s*\?\s*\(1\s*-\s*root\.grokWave\)\s*:\s*root\.grokWave/);
+});
+
+// ── BAR-4: CPU leak and hidden Repeater gating ──────────────────────────────
+
+test('BAR-4: idle CPU leaks and hidden Repeater churn are gated', () => {
+  // flameRows returns [] immediately when !root.flames.
+  const ctx = { root: { flames: false }, svc: { limitsTick: 1 }, showClaude: true };
+  vm.createContext(ctx);
+  const rows = vm.runInContext('(() => ' + extractPropBlock('flameRows') + ')()', ctx);
+  assert.deepEqual(Array.from(rows), []);
+
+  assert.match(qml, /id:\s*flameView[\s\S]*?Repeater\s*\{\s*model:\s*root\.flames\s*\?\s*root\.flameItems\s*:\s*\[\]/);
+  assert.match(qml, /PaceFlame[\s\S]*?PulseTicket\s*\{\s*active:\s*pf\.pulsing\s*&&\s*root\.visible\s*&&\s*root\.flames\s*\}/);
+  assert.match(qml, /id:\s*coreDot[\s\S]*?readonly property bool throbbing:[^\n]*!root\.flames[\s\S]*?localZone\.visible/);
+  assert.match(qml, /id:\s*coreDot[\s\S]*?readonly property bool strobing:[^\n]*!root\.flames[\s\S]*?localZone\.visible/);
+  assert.match(qml, /component ThermalLane[\s\S]*?Repeater\s*\{\s*model:\s*lane\.visible\s*\?\s*lane\.count\s*:\s*0/);
+});
+
+// ── BAR-5: worstPace ranking, broken guard, live agreement ──────────────────
+
+function evalWorstPace(opts) {
+  const svc = Object.assign({
+    limitsTick: 1,
+    claudeWeekly: 0.5, claudeWeeklyPace: null,
+    codexWeekly: 0.5, codexWeeklyPace: null,
+    grokWeekly: 0.5, grokWeeklyPace: null,
+    kimiMonthly: 0.5, kimiMonthlyPace: null,
+    agyQuota: 0.5, agyQuotaPace: null,
+  }, opts.svc || {});
+  const ctx = {
+    svc,
+    root: { broken: !!opts.broken, paceAck: opts.paceAck || {} },
+    urgent: '#ff0000',
+    Qt: { lighter: c => c + ':light' },
+    focusOk: opts.focusOk || (() => true),
+    liveFor: opts.liveFor || (() => null),
+    claudeSessionHeat: opts.heat || { hot: false, stage: 0, resetsMs: 0 },
+  };
+  vm.createContext(ctx);
+  for (const fn of ['paceStage', 'spanShort', 'sessionOutranks', 'sessionChipWords']) {
+    vm.runInContext(extractFn(fn), ctx);
+  }
+  return vm.runInContext('(() => ' + extractPropBlock('worstPace') + ')()', ctx);
+}
+
+test('BAR-5: worstPace returns none on collector fault, ranks stage before ratio, skips ahead/on-pace subs', () => {
+  // Collector broken: returns none immediately even with SPENT + hot session.
+  const fault = evalWorstPace({
+    broken: true,
+    svc: { claudeWeekly: 1.0, claudeWeeklyPace: { ratio: 3.0, resetsMs: NOW + DAY } },
+    heat: { hot: true, reason: 'spent', stage: 4, used: 1, resetsMs: NOW + HOUR, dryAt: 0, spent: true },
+  });
+  assert.equal(fault.text, '');
+  assert.equal(fault.stage, 0);
+
+  // Stage-4 SPENT (1.15x) MUST beat stage-3 (3.0x) regardless of order.
+  const spentWins = evalWorstPace({
+    svc: {
+      claudeWeekly: 0.40, claudeWeeklyPace: { ratio: 3.0, resetsMs: NOW + 5 * DAY },
+      codexWeekly: 1.0, codexWeeklyPace: { ratio: 1.15, resetsMs: NOW + DAY },
+      grokWeekly: 0.30, grokWeeklyPace: { ratio: 4.5, resetsMs: NOW + 6 * DAY },
+    },
+    liveFor: (id) => id === 'codex'
+      ? { spent: true, over: true, comeBackMs: DAY }
+      : { spent: false, over: true, comeBackMs: 4 * HOUR },
+  });
+  assert.equal(spentWins.key, 'codex|weekly');
+  assert.equal(spentWins.stage, 4);
+  assert.equal(spentWins.text, 'CODEX  SPENT');
+
+  // Ahead/on-pace live reading skips candidate (no false "REST 1M").
+  const skipped = evalWorstPace({
+    svc: {
+      grokWeekly: 0.40, grokWeeklyPace: { ratio: 1.8, resetsMs: NOW + 3 * DAY },
+    },
+    liveFor: () => ({ spent: false, over: false, comeBackMs: 0, banked: 0.1 }),
+  });
+  assert.equal(skipped.text, '');
+  assert.equal(skipped.stage, 0);
+});
+
+// ── SVC-6 (BarWidget half): broken checked before !ready ────────────────────
+
+test('SVC-6: startup collector fault surfaces before collecting/waiting state', () => {
+  const tooltipCtx = {
+    svc: { ready: false, lastError: 'python3 not found' },
+    broken: true,
+    zoneLocal: 3,
+    zoneClaude: 0,
+  };
+  vm.createContext(tooltipCtx);
+  vm.runInContext(extractFn('zoneTooltip'), tooltipCtx);
+  assert.equal(tooltipCtx.zoneTooltip(0), 'CLOUD FAULT: python3 not found');
+
+  const flameCtx = {
+    svc: { ready: false },
+    ready: false,
+    broken: true,
+    flameRows: [],
+    sessionClaimsPulse: false,
+  };
+  vm.createContext(flameCtx);
+  vm.runInContext(extractFn('flameGroups'), flameCtx);
+  const items = vm.runInContext('(() => ' + extractPropBlock('flameItems') + ')()', flameCtx);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].state, 'fault');
+});
+
+// ── BAR-6: burnNow NaN/undefined handling ───────────────────────────────────
+
+test('BAR-6: burnNow treats non-finite/empty intoBucket as end-of-bucket (1), 0 as start', () => {
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(extractFn('burnNow'), ctx);
+  for (const bad of [NaN, undefined, null, '', Infinity, -Infinity]) {
+    assert.equal(ctx.burnNow(0.2, 0.8, bad), 0.2, 'intoBucket=' + String(bad));
+  }
+  assert.equal(ctx.burnNow(0.2, 0.8, 0), 0.8);
+});
+
+// ── BAR-7: past comeBackAt dates when standingAt rewinds ────────────────────
+
+test('BAR-7: rewound standingAt rebases past comeBackAt onto wall-clock now across paceLive, standingText, guidePick, guideReason', () => {
+  // Grok snapshot taken 10h ago when 6h behind -> raw catch-up was 4h ago (in the past).
+  const reset = NOW + 5 * DAY;
+  const measuredAt = NOW - 10 * HOUR;
+  const elapsedAtMeasured = 1 - (reset - measuredAt) / WEEK;
+  const used = elapsedAtMeasured + 6 * HOUR / WEEK; // 6h behind at measuredAt (>5% over)
+
+  const ctx = {
+    Qt: { formatDateTime: (d) => 'T+' + Math.round((d.getTime() - NOW) / 60000) + 'm' },
+    svc: {
+      grokPresent: true, grokLimitsLive: false, grokLimitsMeasuredAt: measuredAt,
+      grokLastAt: NOW - HOUR, grokLastWriteAt: NOW - HOUR, grokTrailing5: 0,
+      grokLimits: [{ label: 'Weekly (7-day)', percent: used, resetsAt: new Date(reset).toISOString(), pace: { resetsMs: reset, windowMs: WEEK } }],
+      claudePresent: true, claudeLimitsLive: true, claudeLimitsMeasuredAt: NOW,
+      claudeLastAt: NOW - 2 * HOUR, claudeTrailing5: 0,
+      claudeLimits: [{ label: 'Weekly (7-day)', percent: 1 - (reset - NOW) / WEEK + 3 * HOUR / WEEK, resetsAt: new Date(reset).toISOString(), pace: { resetsMs: reset, windowMs: WEEK } }],
+      limitsStale: () => false,
+      limitExpired: (l) => Date.parse(l.resetsAt) <= NOW,
+    },
+    guidance: null,
+  };
+  vm.createContext(ctx);
+  for (const fn of ['paceLive', 'guidePick', 'spanWords', 'subName', 'subLimits', 'subMeta',
+    'isSessionLabel', 'primaryLimit', 'limitUsable', 'isSnapshot', 'snapshotOutrun',
+    'asOfText', 'subBurning', 'standingAt', 'liveFor', 'standingText', 'guideReason', 'windowWord']) {
+    vm.runInContext(extractFn(fn), ctx);
+  }
+
+  const grokLive = ctx.liveFor('grok', NOW);
+  assert.ok(grokLive && grokLive.over);
+  assert.ok(grokLive.comeBackAt > NOW, 'rebased comeBackAt must be in the future');
+  assert.ok(Math.abs(grokLive.comeBackMs - 6 * HOUR) < 1000);
+  assert.equal(grokLive.comeBackAt - NOW, grokLive.comeBackMs);
+
+  const st = ctx.standingText('grok', NOW, false);
+  assert.match(st, /come back in 6h if you stop now \(T\+360m\)/);
+  assert.match(st, /as of .*, used since/);
+
+  // guidePick must sort live Claude (3h) ahead of rebased Grok (6h).
+  const claudeLive = ctx.liveFor('claude', NOW);
+  assert.ok(claudeLive && claudeLive.over);
+  const g = ctx.guidePick([
+    { id: 'grok', live: grokLive, fresh: true, blocked: false },
+    { id: 'claude', live: claudeLive, fresh: true, blocked: false },
+  ], '');
+  assert.equal(g.rest.length, 2);
+  assert.equal(g.rest[0].id, 'claude');
+  assert.equal(g.rest[1].id, 'grok');
+
+  // Burning 5h agy measured 15m ago when 9m behind -> rebased to NOW + 9m.
+  const agyReset = NOW + 4 * HOUR;
+  const agyMeasured = NOW - 15 * 60e3;
+  const agyEl = 1 - (agyReset - agyMeasured) / (5 * HOUR);
+  const agyLive = ctx.paceLive(agyEl + 9 * 60e3 / (5 * HOUR), agyReset, 5 * HOUR, agyMeasured, NOW);
+  assert.ok(agyLive.over && agyLive.comeBackAt > NOW);
+  assert.ok(Math.abs(agyLive.comeBackMs - 9 * 60e3) < 1000);
+
+  // Wall-clock already past reset returns null even if standingAt was before reset.
+  assert.equal(ctx.paceLive(0.5, NOW - 1000, WEEK, NOW - HOUR, NOW), null);
+
+  // Spent sub with rewound standingAt counts down from wallNow, not measuredAt.
+  const spentLive = ctx.paceLive(1.0, NOW + 2 * HOUR, WEEK, NOW - 5 * HOUR, NOW);
+  assert.equal(spentLive.comeBackAt, NOW + 2 * HOUR);
+  assert.equal(spentLive.comeBackMs, 2 * HOUR);
+
+  // guideReason with stale past rest entry never shows a past time or "(in under a minute)".
+  ctx.guidance = { count: 2, pick: '', next: '', urgent: false, room: 0, ahead: 0,
+    rest: [{ id: 'claude', comeBackAt: NOW - 30 * 60e3, spent: false, behind: 0.05 }] };
+  ctx.svc.claudeLimits[0].percent = 0.01; // already back on pace now
+  const reason = ctx.guideReason(NOW);
+  assert.doesNotMatch(reason, /under a minute/);
+  assert.doesNotMatch(reason, /T-/);
+});
+
+// ── BAR-8 & BAR-15: local-only strip and exact zone spans ───────────────────
+
+test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zone subsets tile cleanly', () => {
+  const agents = ['Claude', 'Codex', 'Grok', 'Kimi', 'Zcode', 'Agy'];
+  const zoneIds = { agy: 6, claude: 0, codex: 1, grok: 2, kimi: 4, zcode: 5, local: 3 };
+  const layoutSrc = qml.slice(
+    qml.indexOf('      readonly property int gaugeWidth:'),
+    qml.indexOf('      function zoneAt(x)')
+  );
+  const zoneAtSrc = extractFn('zoneAt');
+
+  function evalGraph(mask, width, local, gauges) {
+    const root = {
+      showLocal: local, showGauges: gauges,
+      zoneNone: -1, zoneClaude: 0, zoneCodex: 1, zoneGrok: 2, zoneLocal: 3, zoneKimi: 4, zoneZcode: 5, zoneAgy: 6,
+    };
+    agents.forEach((a, i) => root['show' + a] = Boolean(mask & (1 << i)));
+    for (const name of ['cloudAgents', 'codexMirrored', 'grokExtra', 'grokAsRight', 'kimiExtra', 'zcodeExtra', 'agyExtra']) {
+      const expr = qml.match(new RegExp('readonly property (?:int|bool) ' + name + ': ([^\\n]+)'))[1];
+      root[name] = vm.runInNewContext(expr, root);
+    }
+    const ctx = { root, width, Style: { space: n => n } };
+    ctx.graph = ctx;
+    evalBindings(layoutSrc, ctx);
+    vm.runInNewContext(zoneAtSrc, ctx);
+    return ctx;
+  }
+
+  // BAR-8: local-only strip (mask=0, local=true)
+  const localOnly = evalGraph(0, 150, true, true);
+  assert.equal(localOnly.ruleWidth, 0);
+  assert.equal(localOnly.localWidth, 150);
+  assert.equal(localOnly.localZoneStart, 0);
+  assert.equal(localOnly.localZoneWidth, 150);
+  assert.equal(localOnly.zoneAt(0), 3);
+  assert.equal(localOnly.zoneAt(75), 3);
+  assert.equal(localOnly.zoneAt(149), 3);
+  assert.match(qml, /id:\s*localRule\s*\n\s*visible:\s*root\.showLocal\s*&&\s*root\.cloudAgents\s*>\s*0/);
+
+  // Negative width clamps localWidth to 0 (BAR-11).
+  assert.equal(evalGraph(0, -10, true, false).localWidth, 0);
+
+  // BAR-15: every subset tiles [0, 300], hidden zones are 0, grokAsRight gets dividerWidth/2.
+  const grokRight = evalGraph((1 << 0) | (1 << 2), 300, true, true); // Claude + Grok + Local
+  assert.equal(grokRight.codexZoneWidth, 0);
+  assert.equal(grokRight.kimiZoneWidth, 0);
+  assert.equal(grokRight.grokZoneWidth,
+    grokRight.dividerWidth / 2 + grokRight.grokLaneWidth + grokRight.grokGaugeSpace + grokRight.ruleWidth / 2);
+
+  for (let mask = 0; mask < (1 << agents.length); mask++) {
+    for (const local of [false, true]) {
+      for (const gauges of [false, true]) {
+        const c = evalGraph(mask, 300, local, gauges);
+        const zones = [
+          ['agy', c.root.showAgy, c.agyZoneStart, c.agyZoneWidth],
+          ['claude', c.root.showClaude, c.claudeZoneStart, c.claudeZoneWidth],
+          ['codex', c.root.showCodex, c.codexZoneStart, c.codexZoneWidth],
+          ['grok', c.root.showGrok, c.grokZoneStart, c.grokZoneWidth],
+          ['kimi', c.root.showKimi, c.kimiZoneStart, c.kimiZoneWidth],
+          ['zcode', c.root.showZcode, c.zcodeZoneStart, c.zcodeZoneWidth],
+          ['local', local, c.localZoneStart, c.localZoneWidth],
+        ];
+        let sum = 0;
+        for (const [name, on, start, span] of zones) {
+          if (!on) assert.equal(span, 0, `hidden ${name} must have 0 zoneWidth (mask=${mask})`);
+          else {
+            assert.ok(span > 0, `visible ${name} must have >0 zoneWidth`);
+            assert.equal(c.zoneAt(start + span / 2), zoneIds[name], `zoneAt midpoint for ${name}`);
+          }
+          sum += span;
+        }
+        if (mask > 0 || local) {
+          assert.ok(Math.abs(sum - 300) < 1e-8, `zones must sum to 300 (mask=${mask}, local=${local}, got=${sum})`);
+        } else {
+          assert.equal(sum, 0);
+        }
+      }
+    }
+  }
+});
+
+// ── BAR-9: zoneAgy asOfText & flamesTooltip explanations ────────────────────
+
+test('BAR-9: zoneAgy shows asOfText for snapshots; flamesTooltip distinguishes stale, expired, untouched, and snapshot live', () => {
+  const freshMs = NOW - 60e3;
+  const oldMs = NOW - 5 * HOUR;
+  const futureReset = NOW + 3 * DAY;
+  const pastReset = NOW - HOUR;
+
+  const svc = {
+    ready: true, windowMinutes: 360,
+    agyTotal: 1000, agyLatest: 200, agySessions: 1, agyPlanTier: 'Ultra', agyWeekly: -1, agyQuota: 0.25,
+    agyLimitsMeasuredAt: freshMs, agyLimitsLive: false, agyLimitsStatus: '', agyLastAt: 0, agyTrailing5: 0, agyPresent: true,
+    agyLimits: [{ label: 'Session (5-hour)', percent: 0.25, resetsAt: new Date(futureReset).toISOString(), pace: { resetsMs: futureReset, windowMs: 5 * HOUR } }],
+    claudeLimitsMeasuredAt: oldMs, claudeLimitsLive: true, claudeLastAt: 0, claudeTrailing5: 0, claudePresent: true,
+    claudeLimits: [{ label: 'Weekly (7-day)', percent: 0.4, resetsAt: new Date(futureReset).toISOString(), pace: { resetsMs: futureReset, windowMs: WEEK } }],
+    codexLimitsMeasuredAt: freshMs, codexLimitsLive: true, codexLastAt: 0, codexTrailing5: 0, codexPresent: true,
+    codexLimits: [{ label: 'Weekly (7-day)', percent: 0.4, resetsAt: new Date(pastReset).toISOString(), pace: { resetsMs: pastReset, windowMs: WEEK } }],
+    kimiLimitsMeasuredAt: freshMs, kimiLimitsLive: true, kimiLastAt: 0, kimiTrailing5: 0, kimiPresent: true,
+    kimiLimits: [{ label: 'Monthly (total)', percent: 0.0, resetsAt: '', pace: null }],
+    grokLimitsMeasuredAt: freshMs, grokLimitsLive: false, grokLastAt: 0, grokLastWriteAt: 0, grokTrailing5: 0, grokPresent: true,
+    grokLimits: [{ label: 'Weekly (7-day)', percent: 0.20, resetsAt: new Date(futureReset).toISOString(), pace: { resetsMs: futureReset, windowMs: WEEK } }],
+    limitsStale: (at, live) => live !== false && (NOW - at > 900e3),
+    limitExpired: (l) => { const t = Date.parse(String((l && l.resetsAt) || '')); return isFinite(t) && t <= NOW; },
+  };
+  const ctx = {
+    svc, broken: false, showAccounts: false,
+    zoneClaude: 0, zoneCodex: 1, zoneGrok: 2, zoneLocal: 3, zoneKimi: 4, zoneZcode: 5, zoneAgy: 6, zoneFlames: 7,
+    claudeSessionHeat: { hot: false },
+    guidance: { count: 1, pick: '', urgent: false },
+    flameRows: [
+      { id: 'claude', state: 'unknown' },
+      { id: 'codex', state: 'unknown' },
+      { id: 'kimi', state: 'unknown' },
+      { id: 'grok', state: 'cold' },
+    ],
+    Qt: {
+      formatTime: () => '1:00 PM',
+      formatDateTime: () => 'Thu 1:00 PM',
+    },
+    Date: class extends Date { static now() { return NOW; } },
+  };
+  vm.createContext(ctx);
+  for (const fn of ['compact', 'windowLabel', 'accountLine', 'quotaText', 'adviceLines', 'standingText',
+    'liveFor', 'standingAt', 'subBurning', 'subName', 'subLimits', 'subMeta', 'isSessionLabel',
+    'primaryLimit', 'limitUsable', 'isSnapshot', 'snapshotOutrun', 'asOfText', 'paceLive', 'paceMargin',
+    'windowWord', 'spanWords', 'zoneTooltip', 'flamesTooltip']) {
+    vm.runInContext(extractFn(fn), ctx);
+  }
+
+  const agyTip = ctx.zoneTooltip(6);
+  assert.match(agyTip, /5-hour quota 25%  ·  as of Thu 1:00 PM/);
+
+  const ft = ctx.flamesTooltip();
+  assert.match(ft, /CLAUDE  ·  not measured\nlast limit reading 1:00 PM, too old to judge by/);
+  assert.match(ft, /CODEX  ·  not measured\nwindow expired/);
+  assert.match(ft, /KIMI  ·  not measured\nwindow untouched/);
+  assert.match(ft, /GROK  ·  gone cold\n.*·  as of Thu 1:00 PM/);
+});
+
+// ── BAR-11: clamped widths & overChip non-starvation ────────────────────────
+
+test('BAR-11: widths clamp at 0 and overChip never starves graph below minimum furniture', () => {
+  assert.match(qml, /id:\s*graph[\s\S]*?width:\s*Math\.max\(0,\s*parent\.width\s*-\s*Style\.space\(6\)/);
+  assert.match(qml, /width:\s*Math\.max\(0,\s*parent\.width\s*-\s*Style\.spaceReal\(3\)\)/);
+
+  const chipSrc = qml.slice(qml.indexOf('id: overChip'), qml.indexOf('clip: true', qml.indexOf('id: overChip')));
+  function evalChip(parentWidth, cloudAgents, showLocal, furniture) {
+    const ctx = {
+      parent: { width: parentWidth },
+      root: { stripWidth: parentWidth, cloudAgents, showLocal, flames: false,
+        stripChip: { text: 'CLAUDE  REST 2H', short: 'REST 2H', third: '2H', mult: '2.0x' } },
+      graph: { ruleWidth: furniture, gaugesSpace: 0, dividerSpace: 0, grokSepSpace: 0, kimiSepSpace: 0, zcodeSepSpace: 0, agySepSpace: 0 },
+      measureFull: { implicitWidth: 90 },
+      measureShort: { implicitWidth: 44 },
+      measureThird: { implicitWidth: 16 },
+      Style: { space: n => n, spaceReal: n => n },
+    };
+    evalBindings(chipSrc, ctx);
+    return ctx;
+  }
+
+  // Normal 150px 2-agent + local strip: chip fits comfortably.
+  const normal = evalChip(150, 2, true, 19);
+  assert.equal(normal.showing, true);
+  assert.equal(normal.maxWidth, 63);
+
+  // Crowded 6-agent + local 150px strip: chip capped so graph retains >= minGraphWidth (92px).
+  const crowded = evalChip(150, 6, true, 45);
+  assert.equal(crowded.showing, true);
+  assert.equal(crowded.maxWidth, 48);
+  assert.ok(150 - 6 - (crowded.maxWidth + 4) >= crowded.minGraphWidth);
+
+  // Vertical 36px bar: chip hides instead of making graph negative.
+  const vert = evalChip(36, 2, true, 19);
+  assert.equal(vert.availForChip, 0);
+  assert.equal(vert.showing, false);
+});
+
+// ── BAR-13: ThermalLane per-lane idle and localLane fault/idle ──────────────
+
+test('BAR-13: ThermalLane uses lane.idle and localLane overrides idle and faulted from localOnline/localActive', () => {
+  assert.match(qml, /component ThermalLane[\s\S]*?property bool idle:\s*root\.idle/);
+  assert.match(qml, /readonly property real idleSwell:\s*lane\.idle\s*&&\s*!lane\.faulted/);
+  assert.match(qml, /id:\s*liveRing\s*\n\s*visible:\s*cell\.live\s*&&\s*!lane\.idle\s*&&\s*!lane\.faulted\s*&&\s*root\.visible/);
+  assert.match(qml, /id:\s*localLane[\s\S]*?idle:\s*!root\.localOnline\s*\|\|\s*!root\.localActive[\s\S]*?faulted:\s*!root\.localOnline/);
+});
+
+// ── BAR-14 / PNL-10: toggleLane & focusOk stale-lane resilience ─────────────
+
+test('BAR-14 / PNL-10: stale focusLanes never blank strip and toggleLane filters against knownLanes', () => {
+  function makeFocus(focusLanes, svc) {
+    let saved = null;
+    const ctx = {
+      focusLanes,
+      svc,
+      persist: (v) => { saved = v; },
+    };
+    vm.createContext(ctx);
+    for (const fn of ['knownLanes', 'focusOk', 'toggleLane']) vm.runInContext(extractFn(fn), ctx);
+    return { ctx, getSaved: () => (saved ? Object.assign({}, saved) : null) };
+  }
+
+  // Only ["local"] was focused, then showLocal was disabled -> zero intersection with ["claude","codex"].
+  const f1 = makeFocus(['local'], { claudePresent: true, codexPresent: true, localEnabled: false, hasComputeGpu: true });
+  assert.equal(f1.ctx.focusOk('claude'), true);
+  assert.equal(f1.ctx.focusOk('codex'), true);
+  // Unticking claude from effective "all" leaves only codex.
+  f1.ctx.toggleLane('claude');
+  assert.deepEqual(f1.getSaved(), { lanes: 'codex', focus: '' });
+
+  // ["claude", "gone"] with known ["claude", "codex"]: unticking claude must NOT leave ["gone"]!
+  const f2 = makeFocus(['claude', 'gone'], { claudePresent: true, codexPresent: true });
+  assert.equal(f2.ctx.focusOk('claude'), true);
+  assert.equal(f2.ctx.focusOk('codex'), false);
+  f2.ctx.toggleLane('claude');
+  assert.deepEqual(f2.getSaved(), { lanes: '', focus: '' });
+
+  // Ticking codex with ["claude", "gone"] normalizes to all (""), not "claude,gone,codex".
+  const f3 = makeFocus(['claude', 'gone'], { claudePresent: true, codexPresent: true });
+  f3.ctx.toggleLane('codex');
+  assert.deepEqual(f3.getSaved(), { lanes: '', focus: '' });
+});
+
+// ── BAR-17: adviceChip uses AGY / USE AGY for Antigravity ───────────────────
+
+test('BAR-17: adviceChip uses USE AGY and AGY for agy instead of falling back to "A"', () => {
+  function evalAdvice(pick) {
+    const ctx = {
+      showAdvice: true,
+      guidance: { count: 2, pick },
+      urgent: '#f00',
+      agyHot: '#60A5FA', claudeHot: '#FF8A4B', codexHot: '#2BE8B0', grokHot: '#FF6BB4', kimiHot: '#4FD6FF', zcodeHot: '#B8E356',
+      pickBurning: () => false,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(extractFn('subName'), ctx);
+    vm.runInContext(extractFn('subColor'), ctx);
+    return vm.runInContext('(() => ' + extractPropBlock('adviceChip') + ')()', ctx);
+  }
+  const agy = evalAdvice('agy');
+  assert.equal(agy.text, 'USE ANTIGRAVITY');
+  assert.equal(agy.short, 'USE AGY');
+  assert.equal(agy.third, 'AGY');
+  assert.equal(agy.mult, 'A');
+
+  const claude = evalAdvice('claude');
+  assert.equal(claude.text, 'USE CLAUDE');
+  assert.equal(claude.short, 'CLAUDE');
+  assert.equal(claude.third, 'CLAUDE');
+  assert.equal(claude.mult, 'C');
+});
+
+// ── BAR-18: emberClock.resting, vertical implicitHeight, button.fixedWidth ──
+
+test('BAR-18: emberClock.resting gates localActive on showLocal; vertical geometry uses flames height and barSize fixedWidth', () => {
+  assert.match(qml, /readonly property bool resting:\s*root\.idle\s*&&\s*!\(root\.showLocal\s*&&\s*root\.localActive\)/);
+  assert.match(qml, /implicitHeight:\s*vertical\s*\?\s*\(flames\s*\?\s*flameSlotWidth\s*:\s*Style\.spaceReal\(configuredWidth\)\)\s*:\s*barSize/);
+  assert.match(qml, /id:\s*button[\s\S]*?fixedWidth:\s*root\.vertical\s*\?\s*root\.barSize\s*:\s*root\.stripWidth/);
+});

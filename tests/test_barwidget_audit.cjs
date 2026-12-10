@@ -755,3 +755,51 @@ test('BAR-18: emberClock.resting gates localActive on showLocal; vertical geomet
   assert.match(qml, /implicitHeight:\s*vertical\s*\?\s*\(flames\s*\?\s*flameSlotWidth\s*:\s*Style\.spaceReal\(configuredWidth\)\)\s*:\s*barSize/);
   assert.match(qml, /id:\s*button[\s\S]*?fixedWidth:\s*root\.vertical\s*\?\s*root\.barSize\s*:\s*root\.stripWidth/);
 });
+
+// ── Pace flames contrast floor on muted dark themes ─────────────────────────
+
+test('Pace flames stay legible (>= 3.0:1) on dark muted themes and keep fire > cold > steady ordering', () => {
+  function hexColor(h) {
+    const clean = String(h).replace(/^#/, '');
+    return {
+      r: parseInt(clean.slice(0, 2), 16) / 255,
+      g: parseInt(clean.slice(2, 4), 16) / 255,
+      b: parseInt(clean.slice(4, 6), 16) / 255,
+    };
+  }
+  const ctx = {
+    themeColors: true,
+    themePalette: {
+      background: '#0b1b2b',
+      foreground: '#b9b6a7',
+      red: '#b9968f',
+      blue: '#2b5e8f',
+      bright_blue: '#4d6a94',
+      cyan: '#638f92',
+      green: '#708c8b',
+      bright_green: '#84a6a5',
+    },
+    Qt: {
+      color: hexColor,
+      rgba: (r, g, b) => ({ r, g, b }),
+    },
+  };
+  vm.createContext(ctx);
+  for (const fn of ['mix', 'relLum', 'contrastOn', 'fadeTo', 'pickReadable']) {
+    vm.runInContext(extractFn(fn), ctx);
+  }
+  const ground = hexColor('#0b1b2b');
+  const fire = ctx.pickReadable(['red', 'bright_red'], '#ff5a4a', ground, 3.5);
+  const blueBase = ctx.pickReadable(['blue', 'bright_blue', 'cyan', 'bright_cyan'], '#4aa8ff', ground, 3.5);
+  const greenBase = ctx.pickReadable(['green', 'bright_green'], '#47d16c', ground, 3.5);
+  const cold = ctx.fadeTo(blueBase, ground, Math.max(3.6, ctx.contrastOn(fire, ground) * 0.8));
+  const steady = ctx.fadeTo(ctx.mix(greenBase, ground, 0.15), ground, Math.max(3.2, ctx.contrastOn(cold, ground) * 0.72));
+
+  const cFire = ctx.contrastOn(fire, ground);
+  const cCold = ctx.contrastOn(cold, ground);
+  const cSteady = ctx.contrastOn(steady, ground);
+  assert.ok(cFire > cCold && cCold > cSteady, `expected fire > cold > steady contrast, got ${cFire} / ${cCold} / ${cSteady}`);
+  assert.ok(cSteady >= 3.0, `steady flame contrast must stay >= 3.0:1 on dark muted themes, got ${cSteady.toFixed(2)}`);
+  assert.match(qml, /fillColor:\s*Util\.alpha\(pf\.tint,\s*0\.22\)/);
+  assert.match(qml, /strokeWidth:\s*1\.25/);
+});

@@ -1284,17 +1284,32 @@ BarWidget {
     }
     return mix(c, ground, 0.7)
   }
+  // Pick the first theme colour that meets a minimum contrast floor against
+  // the bar background, so a dark theme's muted ANSI blue never drags cold
+  // and steady flames down into invisibility.
+  function pickReadable(keys, fallback, ground, minContrast) {
+    if (!themeColors) return Qt.color(fallback)
+    var best = null, bestC = -1
+    for (var i = 0; i < keys.length; i++) {
+      var raw = themePalette[keys[i]]
+      if (!raw) continue
+      var c = Qt.color(raw)
+      var cr = contrastOn(c, ground)
+      if (cr >= minContrast) return c
+      if (cr > bestC) { bestC = cr; best = c }
+    }
+    return best !== null ? best : Qt.color(fallback)
+  }
   readonly property color flameGround: themeColors && themePalette["background"] ? themePalette["background"] : "#16181d"
   readonly property color flameInk: themeColors && themePalette["foreground"] ? themePalette["foreground"] : "#c8c8c8"
-  readonly property color flameRedBase: themeColors && themePalette["red"] ? themePalette["red"] : "#ff5a4a"
-  readonly property color flameBlueBase: themeColors && (themePalette["blue"] || themePalette["cyan"])
-    ? (themePalette["blue"] || themePalette["cyan"]) : "#4aa8ff"
-  readonly property color flameGreenBase: themeColors && themePalette["green"] ? themePalette["green"] : "#47d16c"
+  readonly property color flameRedBase: pickReadable(["red", "bright_red"], "#ff5a4a", flameGround, 3.5)
+  readonly property color flameBlueBase: pickReadable(["blue", "bright_blue", "cyan", "bright_cyan"], "#4aa8ff", flameGround, 3.5)
+  readonly property color flameGreenBase: pickReadable(["green", "bright_green"], "#47d16c", flameGround, 3.5)
   readonly property color flameFire: flameRedBase
-  readonly property color flameCold: fadeTo(flameBlueBase, flameGround, contrastOn(flameFire, flameGround) * 0.8)
-  readonly property color flameSteady: fadeTo(mix(flameGreenBase, flameGround, 0.4), flameGround,
-    contrastOn(flameCold, flameGround) * 0.7)
-  readonly property color flameUnknown: mix(flameInk, flameGround, 0.5)
+  readonly property color flameCold: fadeTo(flameBlueBase, flameGround, Math.max(3.6, contrastOn(flameFire, flameGround) * 0.8))
+  readonly property color flameSteady: fadeTo(mix(flameGreenBase, flameGround, 0.15), flameGround,
+    Math.max(3.2, contrastOn(flameCold, flameGround) * 0.72))
+  readonly property color flameUnknown: mix(flameInk, flameGround, 0.28)
 
   // Which subscription to reach for next. rows: [{ id, live, fresh, blocked }]
   // where live is paceLive(), fresh says the figure can be vouched for, and
@@ -1920,6 +1935,19 @@ BarWidget {
     opacity: pulsing ? root.pulse(1800, 1.0, 0.4) : 1
     readonly property PulseTicket ticket: PulseTicket { active: pf.pulsing && root.visible && root.flames }
 
+    // Subtle base tint on judged flames so an idle on-pace flame stays clearly
+    // visible on dark bars instead of disappearing into a thin hollow wireframe.
+    Shape {
+      anchors.fill: parent
+      visible: pf.judged
+      preferredRendererType: Shape.CurveRenderer
+      ShapePath {
+        strokeWidth: -1
+        strokeColor: "transparent"
+        fillColor: Util.alpha(pf.tint, 0.22)
+        PathSvg { path: pf.outline }
+      }
+    }
     Shape {
       anchors.fill: parent
       visible: pf.judged && pf.burn > 0
@@ -1939,7 +1967,7 @@ BarWidget {
       anchors.fill: parent
       preferredRendererType: Shape.CurveRenderer
       ShapePath {
-        strokeWidth: 0.95
+        strokeWidth: 1.25
         strokeColor: pf.tint
         strokeStyle: pf.judged || pf.kind === "fault" ? ShapePath.SolidLine : ShapePath.DashLine
         // Coarse on purpose: a finer dash closes up into a solid line at 14 px.

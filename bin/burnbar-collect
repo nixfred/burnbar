@@ -2749,6 +2749,36 @@ def fetch_hex_usage(url):
                 if isinstance(v, dict):
                     out[str(k)[:64]] = {"tokens": num(v.get("tokens")), "requests": num(v.get("requests"))}
         return out
+    def bounded_float(v, lo, hi, digits=1):
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi:
+            return round(float(v), digits)
+        return None
+
+    def parse_gpu(raw):
+        if not isinstance(raw, dict):
+            return {}
+        busy = bounded_float(raw.get("busyPct"), 0, 100, 0)
+        if busy is None:
+            return {}
+        avg = bounded_float(raw.get("avgBusyPct"), 0, 100, 0)
+        out = {
+            "busyPct": int(busy),
+            "avgBusyPct": int(avg if avg is not None else busy),
+        }
+        v_used = bounded_float(raw.get("vramUsedGb"), 0, 100_000, 1)
+        v_tot = bounded_float(raw.get("vramTotalGb"), 0, 100_000, 1)
+        if v_used is not None:
+            out["vramUsedGb"] = v_used
+        if v_tot is not None:
+            out["vramTotalGb"] = v_tot
+        temp = bounded_float(raw.get("tempC"), -50, 200, 1)
+        if temp is not None:
+            out["tempC"] = temp
+        pwr = bounded_float(raw.get("powerW"), 0, 10_000, 1)
+        if pwr is not None:
+            out["powerW"] = pwr
+        return out
+
     try:
         with urllib.request.urlopen("%s/_meter/usage?window=%d&buckets=%d" % (url.rstrip("/"), WINDOW_MIN, 24),
                                     timeout=HEX_PROBE_TIMEOUT_S) as r:
@@ -2757,12 +2787,16 @@ def fetch_hex_usage(url):
         if doc.get("v") != 1 or not isinstance(tot, dict):
             return {}
         speed = doc.get("tokPerSec")
-        return {"requests": num(tot.get("requests")), "errors": num(tot.get("errors")),
-                "prompt": num(tot.get("prompt")), "output": num(tot.get("output")),
-                "tokPerSec": round(float(speed), 1) if isinstance(speed, (int, float)) and not isinstance(speed, bool)
-                and 0 <= speed < 1e6 else 0,
-                "inflight": num(doc.get("inflight"), 10**6), "lastAt": num(doc.get("lastAt"), 4 * 10**12),
-                "byModel": table(doc.get("byModel")), "byClient": table(doc.get("byClient"))}
+        out = {"requests": num(tot.get("requests")), "errors": num(tot.get("errors")),
+               "prompt": num(tot.get("prompt")), "output": num(tot.get("output")),
+               "tokPerSec": round(float(speed), 1) if isinstance(speed, (int, float)) and not isinstance(speed, bool)
+               and 0 <= speed < 1e6 else 0,
+               "inflight": num(doc.get("inflight"), 10**6), "lastAt": num(doc.get("lastAt"), 4 * 10**12),
+               "byModel": table(doc.get("byModel")), "byClient": table(doc.get("byClient"))}
+        gpu = parse_gpu(doc.get("gpu"))
+        if gpu:
+            out["gpu"] = gpu
+        return out
     except Exception:
         return {}
 
@@ -2805,8 +2839,20 @@ def hex_probe():
         inv = fetch_hex_inventory(HEX_URL)
     usage = fetch_hex_usage(HEX_URL) if online else {}
     if online:
-        hex_new_sample = {"ts": now_ms, "gb": round(sum(m["vramGb"] for m in loaded), 1),
+        ollama_gb = sum(m["vramGb"] for m in loaded)
+        gpu_info = usage.get("gpu") if isinstance(usage.get("gpu"), dict) else {}
+        vram_gb = gpu_info.get("vramUsedGb")
+        if (isinstance(vram_gb, (int, float)) and not isinstance(vram_gb, bool)
+                and math.isfinite(vram_gb) and 0 <= vram_gb < 100_000):
+            sample_gb = max(ollama_gb, float(vram_gb))
+        else:
+            sample_gb = ollama_gb
+        hex_new_sample = {"ts": now_ms, "gb": round(sample_gb, 1),
                           "names": sorted(m["name"] for m in loaded)}
+        gpu_pct = gpu_info.get("avgBusyPct", gpu_info.get("busyPct"))
+        if (isinstance(gpu_pct, (int, float)) and not isinstance(gpu_pct, bool)
+                and math.isfinite(gpu_pct) and 0 <= gpu_pct <= 100):
+            hex_new_sample["gpuPct"] = int(round(gpu_pct))
     return {"configured": True, "url": HEX_URL, "online": online, "error": error, "at": now_ms,
             "loaded": loaded, "inv": inv, "usage": usage}
 
@@ -2838,9 +2884,14 @@ def hex_fleet(state):
         samples.append(hex_new_sample)
     samples.sort(key=lambda r: r["ts"])
     warm_ms, swaps, last_swap, busy, peak = {}, 0, 0, 0, 0.0
+    gpu_sum, gpu_count = 0.0, 0
     for i, rec in enumerate(samples):
         names = [str(n)[:64] for n in rec["names"][:8]]
         peak = max(peak, float(rec["gb"]))
+        gp = rec.get("gpuPct")
+        if isinstance(gp, (int, float)) and not isinstance(gp, bool) and math.isfinite(gp) and 0 <= gp <= 100:
+            gpu_sum += float(gp)
+            gpu_count += 1
         if names:
             busy += 1
         prev = samples[i - 1]["names"] if i else []
@@ -2856,6 +2907,12 @@ def hex_fleet(state):
         if b is not None:
             b["hexGb"] = max(b["hexGb"], float(rec["gb"]))
     inv = state.get("inv") if isinstance(state.get("inv"), dict) else {}
+    usage_info = state.get("usage") if isinstance(state.get("usage"), dict) else {}
+    gpu_live = usage_info.get("gpu") if isinstance(usage_info.get("gpu"), dict) else {}
+    live_vram = gpu_live.get("vramUsedGb")
+    if (isinstance(live_vram, (int, float)) and not isinstance(live_vram, bool)
+            and math.isfinite(live_vram) and 0 <= live_vram < 100_000):
+        peak = max(peak, float(live_vram))
     loaded_rows = state.get("loaded") if isinstance(state.get("loaded"), list) else []
     resident_gb = sum(
         float(m["vramGb"]) for m in loaded_rows
@@ -2869,6 +2926,7 @@ def hex_fleet(state):
         "residentGb": round(resident_gb, 1),
         "peakGb": round(peak, 1), "samples": len(samples),
         "busyPct": round(100 * busy / len(samples)) if samples else 0,
+        "gpuAvgPct": round(gpu_sum / gpu_count) if gpu_count else -1,
         "swaps": swaps, "lastSwapAt": last_swap,
         "warmMs": dict(sorted(warm_ms.items(), key=lambda kv: -kv[1])[:6]),
         "installed": inv.get("models", 0), "diskGb": inv.get("diskGb", 0), "version": inv.get("version", ""),

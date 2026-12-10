@@ -1036,6 +1036,7 @@ Panel {
   // True when a meter in front of hex reports every client's tokens; otherwise the card is
   // honest that its token numbers are this machine's own.
   readonly property bool hexAllOn: !!svc && !!svc.hexAll && svc.hexAll.requests !== undefined
+  readonly property bool hasHexGpu: !!svc && !!svc.hexGpu && svc.hexGpu.busyPct !== undefined
   function hexAllTable(key) {
     var out = {}, t = svc && svc.hexAll ? svc.hexAll[key] : null
     for (var k in t) out[k] = Number(t[k].tokens || 0)
@@ -1733,7 +1734,9 @@ Panel {
         GradientStop { position: 0.82; color: card.accent }
         GradientStop { position: 1.0; color: "transparent" }
       }
-      opacity: 0.48 + 0.52 * Math.min(1, panel.rateNow(card.agent) / Math.max(1, panel.rateHour(card.agent) * 2 + 1))
+      opacity: 0.48 + 0.52 * (card.agent === "hex" && panel.hasHexGpu
+        ? Math.min(1, Number(panel.svc.hexGpu.busyPct || 0) / 100)
+        : Math.min(1, panel.rateNow(card.agent) / Math.max(1, panel.rateHour(card.agent) * 2 + 1)))
     }
 
     ColumnLayout {
@@ -1749,7 +1752,11 @@ Panel {
         spacing: Style.space(7)
         // Live flight-deck status orb: pulses when tokens are moving right now.
         Item {
-          readonly property bool hot: panel.rateNow(card.agent) > 0
+          readonly property bool hot: card.agent === "hex"
+            ? (panel.rateNow("hex") > 0
+               || (card.hexAll && Number(panel.svc.hexAll.inflight || 0) > 0)
+               || (panel.hasHexGpu && (Number(panel.svc.hexGpu.busyPct || 0) >= 15 || Number(panel.svc.hexGpu.avgBusyPct || 0) >= 15)))
+            : panel.rateNow(card.agent) > 0
           Layout.preferredWidth: Style.space(8)
           Layout.preferredHeight: Style.space(8)
           Rectangle {
@@ -1957,7 +1964,10 @@ Panel {
           anchors.right: parent.right
           spacing: Style.space(10)
           Counter {
-            target: card.agent === "hex" ? Number(panel.sv("hex", "ResidentGb", 0)) : (card.budgetHero && card.primary) ? Number(card.primary.percent) * 100 : card.total
+            target: card.agent === "hex"
+              ? (panel.hasHexGpu && Number(panel.svc.hexGpu.vramUsedGb || 0) > 0
+                  ? Number(panel.svc.hexGpu.vramUsedGb) : Number(panel.sv("hex", "ResidentGb", 0)))
+              : (card.budgetHero && card.primary) ? Number(card.primary.percent) * 100 : card.total
             format: card.agent === "hex" ? function(v) { return Math.round(v) + " GB" }
               : (card.budgetHero && card.primary) ? function(v) { return Math.round(v) + "%" } : panel.widget.compact
             color: (card.budgetHero && card.primary) ? (card.verdict.word !== "" ? card.verdict.color : card.accent) : card.accent
@@ -1972,7 +1982,11 @@ Panel {
               Layout.fillWidth: true
               font.bold: true
               color: panel.foreground
-              text: card.agent === "hex" ? "resident now  ·  " + panel.hexWarmCount + " warm of " + panel.sv("hex", "Installed", 0) + " installed"
+              text: card.agent === "hex"
+                ? (panel.hasHexGpu && Number(panel.svc.hexGpu.vramTotalGb || 0) > 0
+                    ? "GPU memory of " + Math.round(Number(panel.svc.hexGpu.vramTotalGb)) + " GB  ·  "
+                      + panel.hexWarmCount + " Ollama warm (" + Math.round(Number(panel.sv("hex", "ResidentGb", 0))) + " GB)"
+                    : "resident now  ·  " + panel.hexWarmCount + " warm of " + panel.sv("hex", "Installed", 0) + " installed")
                 : (card.budgetHero && card.primary)
                 ? "of " + panel.windowShort(card.primary.label) + " budget spent"
                 : "tokens  ·  last " + panel.widget.windowLabel(panel.windowMinutes)
@@ -2002,9 +2016,16 @@ Panel {
                 if (card.primary && !card.primaryUnknown)
                   return Math.round(Number(card.primary.percent) * 100) + "% of " + panel.windowShort(card.primary.label)
                     + (String(card.primary.resetsAt || "") !== "" ? "  ·  resets in " + panel.untilText(card.primary.resetsAt) : "  ·  window untouched")
-                if (card.agent === "hex")
-                  return panel.hexState() !== "" ? panel.hexState()
-                    : panel.sv("hex", "DiskGb", 0) + " GB installed  ·  ollama " + panel.sv("hex", "Version", "") + "  ·  all clients"
+                if (card.agent === "hex") {
+                  if (panel.hexState() !== "") return panel.hexState()
+                  if (panel.hasHexGpu) {
+                    var g = panel.svc.hexGpu
+                    return "GPU " + Math.round(Number(g.busyPct || 0)) + "% now (" + Math.round(Number(g.avgBusyPct || 0)) + "% 1m)"
+                      + (g.tempC !== undefined ? "  ·  " + Math.round(Number(g.tempC)) + "°C" : "")
+                      + (g.powerW !== undefined ? "  ·  " + Math.round(Number(g.powerW)) + " W" : "")
+                  }
+                  return panel.sv("hex", "DiskGb", 0) + " GB installed  ·  ollama " + panel.sv("hex", "Version", "") + "  ·  all clients"
+                }
                 return panel.sv(card.agent, "Turns", 0) + " turns  ·  " + panel.sv(card.agent, "Sessions", 0) + " sessions"
               }
             }
@@ -2197,15 +2218,30 @@ Panel {
             visible: card.agent === "hex"
             Layout.fillWidth: true
             font.bold: true
-            text: "BOX MEMORY  ·  GB RESIDENT OVER TIME  ·  ALL CLIENTS"
+            text: panel.hasHexGpu ? "BOX GPU  ·  MEMORY & COMPUTE  ·  ALL CLIENTS" : "BOX MEMORY  ·  GB RESIDENT OVER TIME  ·  ALL CLIENTS"
           }
           RowLayout {
             visible: card.agent === "hex"
             Layout.fillWidth: true
             spacing: Style.space(8)
-            MiniStat { label: "PEAK GB"; value: Number(panel.sv("hex", "PeakGb", 0)); tone: card.accent }
-            MiniStat { label: "SWAPS"; value: Number(panel.sv("hex", "Swaps", 0)) }
-            MiniStat { label: "BUSY %"; value: Number(panel.sv("hex", "BusyPct", 0)) }
+            MiniStat {
+              label: panel.hasHexGpu ? "GPU %" : "PEAK GB"
+              value: panel.hasHexGpu ? Number(panel.svc.hexGpu.busyPct || 0) : Number(panel.sv("hex", "PeakGb", 0))
+              tone: card.accent
+            }
+            MiniStat {
+              label: panel.hasHexGpu ? "1M AVG %" : "SWAPS"
+              value: panel.hasHexGpu ? Number(panel.svc.hexGpu.avgBusyPct || 0) : Number(panel.sv("hex", "Swaps", 0))
+            }
+            MiniStat {
+              label: panel.hasHexGpu ? "PEAK GB" : "BUSY %"
+              value: panel.hasHexGpu ? Number(panel.sv("hex", "PeakGb", 0)) : Number(panel.sv("hex", "BusyPct", 0))
+            }
+            MiniStat {
+              visible: panel.hasHexGpu
+              label: "SWAPS"
+              value: Number(panel.sv("hex", "Swaps", 0))
+            }
           }
           BurnBars { agent: "hex"; series: "hexGb"; seriesPeak: Number(panel.sv("hex", "PeakGb", 0)); visible: card.agent === "hex" }
 

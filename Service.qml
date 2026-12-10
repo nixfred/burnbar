@@ -209,6 +209,9 @@ Item {
   property var hexWarmMs: ({})
   // Every client's tokens, when an ollama-meter sits in front of the box: empty otherwise.
   property var hexAll: ({})
+  // Optional remote hardware GPU telemetry reported by the box's /_meter/usage endpoint.
+  property var hexGpu: ({})
+  property real hexGpuAvgPct: -1
   readonly property real hexSessions: 0
   property real hexTrailing5: 0
   property real hexTrailing60: 0
@@ -874,6 +877,8 @@ Item {
       root.hexVersion = String(hf.version || "")
       root.hexWarmMs = hf.warmMs && typeof hf.warmMs === "object" ? hf.warmMs : ({})
       root.hexAll = hx.all && typeof hx.all === "object" ? hx.all : ({})
+      root.hexGpu = root.hexAll && root.hexAll.gpu && typeof root.hexAll.gpu === "object" ? root.hexAll.gpu : ({})
+      root.hexGpuAvgPct = hf.gpuAvgPct !== undefined && Number(hf.gpuAvgPct) >= 0 ? num(hf.gpuAvgPct) : -1
       root.hexTrailing5 = num(hx.trailing ? hx.trailing.m5 : 0)
       root.hexTrailing60 = num(hx.trailing ? hx.trailing.m60 : 0)
       root.hexShare = Math.max(0, Math.min(1, num(hx.share)))

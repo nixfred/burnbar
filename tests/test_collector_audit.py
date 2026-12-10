@@ -984,5 +984,155 @@ class TestCol14MiscHardening(unittest.TestCase):
         self.assertEqual(seen_cmds, [["systemctl", "show", "-p", "LoadState", "--value", "--", "-weird-unit"]])
 
 
+class TestHexGpuTelemetry(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_fetch_hex_usage_parses_and_bounds_optional_gpu_block(self):
+        class Handler(BaseHTTPRequestHandler):
+            payload = {}
+
+            def do_GET(self):
+                body = json.dumps(self.payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        url = "http://127.0.0.1:%d" % server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+
+        ns = load_funcs(["fetch_hex_usage"], extra={"WINDOW_MIN": 360, "HEX_PROBE_TIMEOUT_S": 3})
+
+        # 1. Valid v1 payload with full gpu block
+        Handler.payload = {
+            "v": 1,
+            "total": {"requests": 560, "errors": 4, "prompt": 1_200_000, "output": 145_000},
+            "tokPerSec": 34.56,
+            "inflight": 2,
+            "lastAt": NOW_MS - 5_000,
+            "byModel": {"model-a": {"requests": 500, "tokens": 1_300_000}},
+            "byClient": {"client-a": {"requests": 500, "tokens": 1_300_000}},
+            "gpu": {
+                "busyPct": 92,
+                "avgBusyPct": 68,
+                "vramUsedGb": 27.14,
+                "vramTotalGb": 82.0,
+                "tempC": 63.44,
+                "powerW": 112.56,
+            },
+        }
+        got = ns["fetch_hex_usage"](url)
+        self.assertEqual(got["requests"], 560)
+        self.assertEqual(got["errors"], 4)
+        self.assertEqual(got["tokPerSec"], 34.6)
+        self.assertEqual(got["gpu"], {
+            "busyPct": 92,
+            "avgBusyPct": 68,
+            "vramUsedGb": 27.1,
+            "vramTotalGb": 82.0,
+            "tempC": 63.4,
+            "powerW": 112.6,
+        })
+
+        # 2. Valid v1 payload without gpu omits gpu key cleanly
+        Handler.payload = {
+            "v": 1,
+            "total": {"requests": 10, "errors": 0, "prompt": 100, "output": 50},
+        }
+        got_no_gpu = ns["fetch_hex_usage"](url)
+        self.assertEqual(got_no_gpu["requests"], 10)
+        self.assertNotIn("gpu", got_no_gpu)
+
+        # 3. Malformed gpu fields are bounded/dropped cleanly
+        Handler.payload = {
+            "v": 1,
+            "total": {"requests": 5, "errors": 0, "prompt": 50, "output": 25},
+            "gpu": {"busyPct": True, "tempC": 50},
+        }
+        self.assertNotIn("gpu", ns["fetch_hex_usage"](url))
+
+        Handler.payload = {
+            "v": 1,
+            "total": {"requests": 5, "errors": 0, "prompt": 50, "output": 25},
+            "gpu": {"busyPct": 45, "vramUsedGb": -5, "tempC": 999, "powerW": 99999},
+        }
+        self.assertEqual(ns["fetch_hex_usage"](url)["gpu"], {"busyPct": 45, "avgBusyPct": 45})
+
+    def test_collector_merges_remote_gpu_vram_and_busy_into_hex_fleet(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/api/ps"):
+                    body = {"models": [{"name": "m1:7b", "size_vram": 15_000_000_000}]}
+                elif self.path.startswith("/api/tags"):
+                    body = {"models": [{"name": "m1:7b", "size": 15_000_000_000}]}
+                elif self.path.startswith("/api/version"):
+                    body = {"version": "0.18.0"}
+                elif self.path.startswith("/_meter/usage"):
+                    body = {
+                        "v": 1,
+                        "total": {"requests": 80, "errors": 1, "prompt": 100_000, "output": 20_000},
+                        "tokPerSec": 41.2,
+                        "inflight": 1,
+                        "lastAt": NOW_MS - 2_000,
+                        "byModel": {"m1:7b": {"requests": 80, "tokens": 120_000}},
+                        "byClient": {"stream-client": {"requests": 75, "tokens": 115_000}},
+                        "gpu": {
+                            "busyPct": 100,
+                            "avgBusyPct": 72,
+                            "vramUsedGb": 27.4,
+                            "vramTotalGb": 82.0,
+                            "tempC": 64.0,
+                            "powerW": 108.5,
+                        },
+                    }
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(body).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        url = "http://127.0.0.1:%d" % server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+
+        _home, state, env = make_env(self.root)
+        run = subprocess.run(
+            [sys.executable, str(COLLECT), "--no-local", "--hex-url", url, "--print"],
+            env=env, check=True, capture_output=True, text=True, timeout=20,
+        )
+        data = json.loads(run.stdout)
+        hx = data["hex"]
+        self.assertEqual(hx["all"]["gpu"]["busyPct"], 100)
+        self.assertEqual(hx["all"]["gpu"]["avgBusyPct"], 72)
+        self.assertEqual(hx["all"]["gpu"]["vramUsedGb"], 27.4)
+        self.assertEqual(hx["all"]["byClient"]["stream-client"]["tokens"], 115_000)
+        self.assertEqual(hx["fleet"]["residentGb"], 15.0)
+        self.assertEqual(hx["fleet"]["peakGb"], 27.4)
+        self.assertEqual(hx["fleet"]["gpuAvgPct"], 72)
+
+        samples_file = state / "omarchy" / "burnbar" / "hex-samples.jsonl"
+        sample_rec = json.loads(samples_file.read_text().strip().splitlines()[-1])
+        self.assertEqual(sample_rec["gb"], 27.4)
+        self.assertEqual(sample_rec["gpuPct"], 72)
+
+
 if __name__ == "__main__":
     unittest.main()

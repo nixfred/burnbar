@@ -492,3 +492,18 @@ test("PNL-15 / SVC-15: decodeURIComponent manifest path, free VRAM clamp, tight(
     assert.ok(!/(?<![A-Za-z0-9_.])Color\./.test(code), `unqualified Color. at BurnPanel.qml:${idx + 1}`);
   }
 });
+
+test("HEX remote GPU telemetry wiring in Service.qml, BurnPanel.qml, and BarWidget.qml", () => {
+  const svcQml = fs.readFileSync(path.join(repo, "Service.qml"), "utf8");
+  const barQml = fs.readFileSync(path.join(repo, "BarWidget.qml"), "utf8");
+
+  assert.match(svcQml, /property var hexGpu:\s*\(\{\}\)/);
+  assert.match(svcQml, /property real hexGpuAvgPct:\s*-1/);
+  assert.match(svcQml, /root\.hexGpu = root\.hexAll && root\.hexAll\.gpu/);
+
+  assert.match(qml, /readonly property bool hasHexGpu:\s*!!svc && !!svc\.hexGpu && svc\.hexGpu\.busyPct !== undefined/);
+  assert.match(qml, /BOX GPU  ·  MEMORY & COMPUTE  ·  ALL CLIENTS/);
+  assert.match(qml, /label:\s*panel\.hasHexGpu \? "GPU %" : "PEAK GB"/);
+  assert.match(qml, /label:\s*panel\.hasHexGpu \? "1M AVG %" : "SWAPS"/);
+  assert.match(barQml, /svc\.hexGpu && svc\.hexGpu\.busyPct !== undefined/);
+});

@@ -89,3 +89,8 @@ Restore `OLLAMA_HOST` in Ollama's systemd override, then run
   `usage.jsonl.1`).
 - **Availability:** The meter sits in the request path; if it restarts, systemd
   brings it back within one second.
+- **Optional GPU telemetry:** Custom `/_meter/usage` implementations that also
+  serve `{"v": 1, ...}` may include a `gpu` object (`busyPct`, optional
+  `avgBusyPct`, `vramUsedGb`, `vramTotalGb`, `tempC`, `powerW`). When present,
+  Burn Bar surfaces live remote GPU compute %, memory, temperature, and power on
+  the shared box card and tracks total GPU memory in the card sparkline.

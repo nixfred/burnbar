@@ -1,6 +1,50 @@
 # Changelog
 
-## Unreleased
+## 3.0.0 (2026-12-10)
+
+Burn Bar 3.0 delivers the **Precision Flight-Deck** visual overhaul, a full
+5-agent top-to-bottom reliability and security audit (76 verified fixes + 5
+new regression suites totaling 435 automated tests), Google Antigravity (`agy`)
+and shared Ollama (`hex`) support, Pace Flames, and a flagship visual README.
+
+### Visual Overhaul (Precision Flight Deck)
+- **Cockpit flight-deck upgrade (`BurnPanel.qml`):**
+  - Added a live **Fleet Burn Share Ribbon** right below the cockpit hero header
+    so the proportional split across all active AI lanes and local/shared offload
+    reads in 50 ms.
+  - Upgraded the **Tactical Dispatch Strip** (`guideBar`) with a directional
+    ambient gradient wash, luminous top edge highlight, and a high-contrast
+    solid callsign annunciator badge (`USE <SUB> NEXT` / `ALL OVER PACE`).
+  - Upgraded every subscription card (`SubCard`) and the Local GPU card
+    (`localCard`) with layered obsidian surface gradients, horizontally tapered
+    luminous top crowns, and a live breathing status orb beside each agent
+    callsign.
+  - Upgraded the **Burndown** flight plot with a framed instrument well,
+    horizontal and vertical quarter-window reticle gridlines, `100%`/`50%`
+    scale watermarks, an outer target halo ring around the live position dot,
+    and a rotated crimson diamond reticle on the ceiling dry-out intercept.
+  - Upgraded **BurnBars** and GPU **Trace** graphs with recessed empty bucket
+    slots, vertical thermal gradients, and 1 px incandescent specular caps;
+    upgraded **BudgetGauge** and **Gauge** tracks with framed glass tracks,
+    horizontal fill gradients, and a haloed white-hot even-pace cursor.
+  - Unified `StatTile` corner radii inside `localCard` (`6 px`) with top
+    luminous hairlines and gradient progress bars.
+  - Replaced raw Unicode checkboxes/circles in **SETUP** with real authored QML
+    animated pill toggle switches and precision radio reticles, framed the
+    three SETUP columns inside recessed avionics panels with a version badge,
+    and rebuilt `HISTORY WINDOW` as a connected segmented pill selector.
+- **Bar strip & Pace Flames upgrade (`BarWidget.qml`):**
+  - Added a recessed instrument housing bezel around the heat strip (turning
+    urgent red on collector faults), vertical thermal cell gradients on every
+    `ThermalLane` cell, framed `QuotaGauge` tracks with brighter white-hot
+    even-pace ticks, beveled gradient callout pills (`overChip`), and a dark
+    obsidian capsule behind multi-state Pace Flames for crisp readability on
+    both dark and light Omarchy themes.
+- **Flagship Graphics Loadout (`README.md`, `assets/`):**
+  - Added custom obsidian cyberpunk hero banner (`assets/banner.jpg`), custom
+    system architecture graphic (`assets/architecture.jpg`), and interactive
+    GitHub Mermaid pipeline diagram alongside Burn Bar's real captured
+    screenshots.
 
 ### Fixed
 - **Full top-to-bottom reliability, layout, and security hardening across the collector, local meter, service, strip, and cockpit.**

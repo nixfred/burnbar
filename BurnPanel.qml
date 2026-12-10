@@ -666,17 +666,31 @@ Panel {
 
     Layout.fillWidth: true
     implicitHeight: Style.space(panel.cardsWrapped ? 44 : panel.tight(66, 56, 48))
-    radius: Style.cornerRadius
-    color: Util.alpha(tile.accent, 0.07)
+    radius: Style.space(6)
+    gradient: Gradient {
+      GradientStop { position: 0.0; color: Util.alpha(tile.accent, 0.12) }
+      GradientStop { position: 1.0; color: Util.alpha(tile.accent, 0.03) }
+    }
     border.width: 1
-    border.color: Util.alpha(tile.accent, 0.22)
+    border.color: Util.alpha(tile.accent, 0.28)
     clip: true
+
+    Rectangle {
+      anchors.top: parent.top
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.leftMargin: Style.space(6)
+      anchors.rightMargin: Style.space(6)
+      height: 1
+      color: tile.accent
+      opacity: 0.45
+    }
 
     ColumnLayout {
       anchors.fill: parent
       anchors.margins: Style.space(panel.tight(8, 6, 4))
       spacing: panel.density >= 2 ? 0 : 1
-      Caption { text: tile.caption; font.bold: true; Layout.fillWidth: true }
+      Caption { text: tile.caption; font.bold: true; font.letterSpacing: 0.5; Layout.fillWidth: true }
       RowLayout {
         Layout.fillWidth: true
         spacing: Style.space(3)
@@ -695,12 +709,16 @@ Panel {
         visible: tile.fraction >= 0
         implicitHeight: Style.space(3)
         radius: height / 2
-        color: panel.faint
+        color: Util.alpha(panel.foreground, 0.09)
         Rectangle {
           height: parent.height
           radius: height / 2
           width: parent.width * Math.max(0, Math.min(1, tile.fraction)) * panel.reveal
-          color: tile.accent
+          gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: Qt.darker(tile.accent, 1.18) }
+            GradientStop { position: 1.0; color: Qt.lighter(tile.accent, 1.15) }
+          }
           Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
         }
       }
@@ -738,18 +756,41 @@ Panel {
       }
       Repeater {
         model: traceArea.n
-        delegate: Rectangle {
+        delegate: Item {
           required property int index
           readonly property real v: Math.max(0, Math.min(1,
             Number(trace.samples[traceArea.n - 1 - index] || 0) / Math.max(1, trace.max)))
+          readonly property bool newest: index === traceArea.n - 1
           x: index * traceArea.slot
           width: Math.max(1, traceArea.slot - 2)
-          anchors.bottom: parent.bottom
-          height: Math.max(2, traceArea.height * v * panel.wipe(index, traceArea.n))
-          radius: 1
-          color: trace.accent
-          opacity: 0.35 + 0.65 * (index / Math.max(1, traceArea.n - 1))
-          Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+          height: traceArea.height
+          Rectangle {
+            anchors.fill: parent
+            radius: 1
+            color: Util.alpha(panel.foreground, 0.03)
+          }
+          Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: Math.max(2, traceArea.height * v * panel.wipe(index, traceArea.n))
+            radius: 1
+            gradient: Gradient {
+              GradientStop { position: 0.0; color: Qt.lighter(trace.accent, 1.15) }
+              GradientStop { position: 1.0; color: Qt.darker(trace.accent, 1.35) }
+            }
+            opacity: 0.40 + 0.60 * (index / Math.max(1, traceArea.n - 1))
+            Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+            Rectangle {
+              visible: newest && v > 0.02
+              anchors.top: parent.top
+              anchors.left: parent.left
+              anchors.right: parent.right
+              height: 1
+              color: panel.widget.whiteHot
+              opacity: 0.85
+            }
+          }
         }
       }
     }
@@ -767,14 +808,33 @@ Panel {
     Layout.fillWidth: true
     implicitHeight: Style.space(12)
     radius: height / 2
-    color: panel.faint
+    color: Util.alpha(panel.foreground, 0.07)
+    border.width: 1
+    border.color: Util.alpha(panel.foreground, 0.11)
     Rectangle {
       anchors.left: parent.left
-      height: parent.height
+      anchors.verticalCenter: parent.verticalCenter
+      height: parent.height - 2
+      anchors.leftMargin: 1
       radius: height / 2
-      width: parent.width * Math.max(0, Math.min(1, bgauge.fraction)) * panel.reveal
-      color: bgauge.accent
+      width: Math.max(0, (parent.width - 2) * Math.max(0, Math.min(1, bgauge.fraction)) * panel.reveal)
+      gradient: Gradient {
+        orientation: Gradient.Horizontal
+        GradientStop { position: 0.0; color: Qt.darker(bgauge.accent, 1.2) }
+        GradientStop { position: 0.78; color: bgauge.accent }
+        GradientStop { position: 1.0; color: Qt.lighter(bgauge.accent, 1.18) }
+      }
       Behavior on width { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
+    }
+    Rectangle {
+      visible: bgauge.elapsed >= 0 && bgauge.elapsed <= 1
+      width: Math.max(6, Style.space(6))
+      height: parent.height + Style.space(6)
+      y: -Style.space(3)
+      x: Math.round(parent.width * Math.max(0, Math.min(1, bgauge.elapsed))) - width / 2
+      radius: width / 2
+      color: Util.alpha(panel.widget.whiteHot, 0.22)
+      Behavior on x { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
     }
     Rectangle {
       visible: bgauge.elapsed >= 0 && bgauge.elapsed <= 1
@@ -783,7 +843,7 @@ Panel {
       y: -Style.space(2)
       x: Math.round(parent.width * Math.max(0, Math.min(1, bgauge.elapsed))) - width / 2
       radius: width / 2
-      color: panel.foreground
+      color: panel.widget.whiteHot
       Behavior on x { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
     }
   }
@@ -793,15 +853,23 @@ Panel {
     property real fraction: 0
     property color accent: panel.foreground
     Layout.fillWidth: true
-    implicitHeight: Style.space(5)
+    implicitHeight: Style.space(6)
     radius: height / 2
-    color: panel.faint
+    color: Util.alpha(panel.foreground, 0.07)
+    border.width: 1
+    border.color: Util.alpha(panel.foreground, 0.09)
     Rectangle {
       anchors.left: parent.left
-      height: parent.height
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: 1
+      height: Math.max(2, parent.height - 2)
       radius: height / 2
-      width: parent.width * Math.max(0, Math.min(1, gauge.fraction)) * panel.reveal
-      color: gauge.accent
+      width: Math.max(0, (parent.width - 2) * Math.max(0, Math.min(1, gauge.fraction)) * panel.reveal)
+      gradient: Gradient {
+        orientation: Gradient.Horizontal
+        GradientStop { position: 0.0; color: Qt.darker(gauge.accent, 1.15) }
+        GradientStop { position: 1.0; color: Qt.lighter(gauge.accent, 1.14) }
+      }
       Behavior on width { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
     }
   }
@@ -1036,7 +1104,8 @@ Panel {
     return t.toLowerCase()
   }
 
-  // One setup option: a mark, a name, a note, and a click.
+  // One setup option: geometric toggle pill or radio ring (never raw unicode
+  // checkmarks), a label, a note, and a crisp click surface.
   component SetupRow: Rectangle {
     id: srow
     property string mark: "☐"
@@ -1045,24 +1114,75 @@ Panel {
     property color tone: panel.foreground
     property bool on: false
     property bool noteUrgent: false
+    readonly property bool isToggle: mark === "☑" || mark === "☐"
+    readonly property bool isRadio: mark === "◉" || mark === "○"
     signal activated()
     Layout.fillWidth: true
     implicitHeight: Style.space(30)
-    radius: Style.space(4)
-    color: srowHover.hovered ? Util.alpha(panel.foreground, 0.12)
-      : srow.on ? Util.alpha(panel.foreground, 0.06) : "transparent"
+    radius: Style.space(6)
+    color: srowHover.hovered ? Util.alpha(srow.on ? srow.tone : panel.foreground, 0.14)
+      : srow.on ? Util.alpha(srow.tone, 0.09) : Util.alpha(panel.foreground, 0.02)
+    border.width: 1
+    border.color: srow.on ? Util.alpha(srow.tone, 0.36)
+      : srowHover.hovered ? Util.alpha(panel.foreground, 0.16)
+      : Util.alpha(panel.foreground, 0.06)
+    Behavior on color { ColorAnimation { duration: 150 } }
+    Behavior on border.color { ColorAnimation { duration: 150 } }
     HoverHandler { id: srowHover }
     RowLayout {
       anchors.fill: parent
       anchors.leftMargin: Style.space(10)
       anchors.rightMargin: Style.space(10)
-      spacing: Style.space(8)
+      spacing: Style.space(9)
+
+      // Precision toggle switch for boolean options.
+      Rectangle {
+        visible: srow.isToggle
+        Layout.preferredWidth: Style.space(22)
+        Layout.preferredHeight: Style.space(12)
+        radius: height / 2
+        color: srow.on ? Util.alpha(srow.tone, 0.28) : Util.alpha(panel.foreground, 0.09)
+        border.width: 1
+        border.color: srow.on ? Util.alpha(srow.tone, 0.8) : Util.alpha(panel.foreground, 0.22)
+        Rectangle {
+          width: parent.height - 4
+          height: width
+          radius: width / 2
+          anchors.verticalCenter: parent.verticalCenter
+          x: srow.on ? parent.width - width - 2 : 2
+          color: srow.on ? srow.tone : panel.dim
+          Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        }
+      }
+
+      // Precision radio reticle for exclusive choices.
+      Rectangle {
+        visible: srow.isRadio
+        Layout.preferredWidth: Style.space(13)
+        Layout.preferredHeight: Style.space(13)
+        radius: width / 2
+        color: "transparent"
+        border.width: 1.5
+        border.color: srow.on ? srow.tone : Util.alpha(panel.foreground, 0.32)
+        Rectangle {
+          visible: srow.on
+          anchors.centerIn: parent
+          width: Style.space(6)
+          height: width
+          radius: width / 2
+          color: srow.tone
+        }
+      }
+
+      // Action icon fallback (e.g. reload glyph on Warn me again).
       Body {
+        visible: !srow.isToggle && !srow.isRadio
         text: srow.mark
         color: srow.on ? srow.tone : panel.dim
         Layout.preferredWidth: Style.space(14)
       }
-      Body { text: srow.label; color: srow.tone; Layout.fillWidth: true }
+
+      Body { text: srow.label; color: srow.tone; font.bold: srow.on; Layout.fillWidth: true }
       Caption { text: srow.note; color: srow.noteUrgent ? Commons.Color.urgent : panel.dim }
     }
     MouseArea {
@@ -1079,11 +1199,14 @@ Panel {
     property color tone: panel.foreground
     visible: text !== ""
     implicitWidth: pillText.implicitWidth + Style.space(14)
-    implicitHeight: pillText.implicitHeight + Style.space(4)
+    implicitHeight: pillText.implicitHeight + Style.space(5)
     radius: height / 2
-    color: Util.alpha(pill.tone, 0.16)
+    gradient: Gradient {
+      GradientStop { position: 0.0; color: Util.alpha(pill.tone, 0.24) }
+      GradientStop { position: 1.0; color: Util.alpha(pill.tone, 0.11) }
+    }
     border.width: 1
-    border.color: Util.alpha(pill.tone, 0.55)
+    border.color: Util.alpha(pill.tone, 0.65)
     Text {
       id: pillText
       anchors.centerIn: parent
@@ -1093,6 +1216,7 @@ Panel {
       font.family: panel.fontFamily
       font.pixelSize: Style.font.caption
       font.bold: true
+      font.letterSpacing: 0.6
     }
   }
 
@@ -1156,8 +1280,18 @@ Panel {
       Qt.point(px(bd.hasProjection ? bd.dryX : bd.elapsed), py(bd.hasProjection ? Math.min(1, bd.projected) : bd.percent))
     ]
 
-    // Frame and quarter lines, faint: a graph needs a floor, not a cage.
-    Rectangle { anchors.fill: parent; radius: Style.space(4); color: Util.alpha(panel.foreground, 0.03) }
+    // Calibrated flight-plot well: recessed obsidian glass, quarter horizontal
+    // and vertical reticle hairlines, and subtle scale ticks.
+    Rectangle {
+      anchors.fill: parent
+      radius: Style.space(5)
+      gradient: Gradient {
+        GradientStop { position: 0.0; color: Util.alpha(panel.foreground, 0.05) }
+        GradientStop { position: 1.0; color: Util.alpha(panel.foreground, 0.015) }
+      }
+      border.width: 1
+      border.color: Util.alpha(panel.foreground, 0.09)
+    }
     Repeater {
       model: 3
       delegate: Rectangle {
@@ -1165,8 +1299,35 @@ Panel {
         y: Math.round(bd.height * (index + 1) / 4)
         width: bd.width
         height: 1
-        color: Util.alpha(panel.foreground, 0.06)
+        color: Util.alpha(panel.foreground, index === 1 ? 0.09 : 0.05)
       }
+    }
+    Repeater {
+      model: 3
+      delegate: Rectangle {
+        required property int index
+        x: Math.round(bd.width * (index + 1) / 4)
+        width: 1
+        height: bd.height
+        color: Util.alpha(panel.foreground, 0.04)
+      }
+    }
+    Caption {
+      visible: !panel.cardsWrapped && bd.height >= Style.space(56)
+      anchors.left: parent.left
+      anchors.top: parent.top
+      anchors.leftMargin: Style.space(4)
+      anchors.topMargin: 1
+      text: "100%"
+      opacity: 0.38
+    }
+    Caption {
+      visible: !panel.cardsWrapped && bd.height >= Style.space(70)
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(4)
+      text: "50%"
+      opacity: 0.30
     }
 
     // Wipes in from the left on open, like every other trace in the cockpit.
@@ -1243,13 +1404,26 @@ Panel {
       }
     }
 
-    // Now: a hairline, and a dot that breathes where you actually are.
+    // Now: a hairline, an outer target reticle ring, and a dot that breathes
+    // right where you actually are.
     Rectangle {
       visible: bd.elapsed >= 0
       x: Math.round(bd.px(bd.elapsed))
       width: 1
       height: bd.height
-      color: Util.alpha(panel.foreground, 0.25)
+      color: Util.alpha(bd.tone, 0.34)
+    }
+    Rectangle {
+      id: nowHalo
+      visible: bd.elapsed >= 0 && bd.percent >= 0
+      width: Style.space(16)
+      height: width
+      radius: width / 2
+      x: bd.px(bd.elapsed) - width / 2
+      y: bd.py(bd.percent) - height / 2
+      color: Util.alpha(bd.tone, 0.14)
+      border.width: 1
+      border.color: Util.alpha(bd.tone, 0.45)
     }
     Rectangle {
       id: nowDot
@@ -1260,7 +1434,7 @@ Panel {
       x: bd.px(bd.elapsed) - width / 2
       y: bd.py(bd.percent) - height / 2
       color: bd.tone
-      border.width: 1
+      border.width: 1.5
       border.color: panel.widget.whiteHot
       SequentialAnimation on scale {
         running: nowDot.visible && panel.opened && !panel.widget.sessionClaimsPulse
@@ -1270,15 +1444,18 @@ Panel {
         onStopped: nowDot.scale = 1
       }
     }
-    // The dry moment, when the present rate reaches the ceiling early.
+    // The dry moment, when the present rate reaches the ceiling early: sharp
+    // rotated crimson diamond reticle at the exact ceiling intercept.
     Rectangle {
       visible: bd.hasProjection && bd.projected > 1
-      width: Style.space(7)
+      width: Style.space(8)
       height: width
-      radius: width / 2
+      rotation: 45
       x: bd.px(bd.dryX) - width / 2
-      y: -height / 2 + 1
+      y: -height / 2 + 2
       color: Commons.Color.urgent
+      border.width: 1
+      border.color: panel.widget.whiteHot
     }
     AxisEnds { endText: bd.endText }
   }
@@ -1320,18 +1497,41 @@ Panel {
         readonly property real v: Number((panel.buckets[index] || ({}))[bb.series] || 0)
         readonly property real level: Math.min(1, Math.pow(v / bb.peak, 0.6))
         readonly property bool live: index === bb.n - 1
+        readonly property color barTint: panel.widget.heat(bar.level, panel.agentCold(bb.agent), panel.agentWarm(bb.agent), panel.agentHot(bb.agent))
         x: index * bb.slot
         width: bb.slot
         height: bb.height
+        // Recessed empty slot track so zero-burn buckets read as calibrated cells.
+        Rectangle {
+          anchors.bottom: parent.bottom
+          anchors.horizontalCenter: parent.horizontalCenter
+          width: Math.max(2, bb.slot - 3)
+          height: bb.height - 2
+          radius: 2
+          color: Util.alpha(panel.foreground, 0.032)
+        }
         Rectangle {
           anchors.bottom: parent.bottom
           anchors.horizontalCenter: parent.horizontalCenter
           width: Math.max(2, bb.slot - 3)
           height: Math.max(bar.v > 0 ? 2 : 0, (bb.height - 2) * bar.level) * panel.wipe(bar.index, bb.n)
           radius: 2
-          color: panel.widget.heat(bar.level, panel.agentCold(bb.agent), panel.agentWarm(bb.agent), panel.agentHot(bb.agent))
-          opacity: 0.55 + 0.45 * (bar.index / Math.max(1, bb.n - 1))
+          gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.lighter(bar.barTint, 1.14) }
+            GradientStop { position: 0.55; color: bar.barTint }
+            GradientStop { position: 1.0; color: Qt.darker(bar.barTint, 1.32) }
+          }
+          opacity: 0.62 + 0.38 * (bar.index / Math.max(1, bb.n - 1))
           Behavior on height { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+          Rectangle {
+            visible: bar.v > 0 && parent.height >= 4
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 1
+            color: panel.widget.whiteHot
+            opacity: 0.35 + 0.45 * bar.level
+          }
         }
         // The live bucket breathes, as the live cell on the strip does.
         Rectangle {
@@ -1500,10 +1700,14 @@ Panel {
     Layout.minimumWidth: 0
     implicitHeight: visible ? body.implicitHeight + Style.space(panel.tight(26, 22, 20)) : 0
     radius: Style.cornerRadius
-    color: Util.alpha(card.accent, 0.055)
+    gradient: Gradient {
+      GradientStop { position: 0.0; color: Util.alpha(card.accent, 0.11) }
+      GradientStop { position: 0.30; color: Util.alpha(card.accent, 0.045) }
+      GradientStop { position: 1.0; color: Util.alpha(card.accent, 0.022) }
+    }
     border.width: 1
-    border.color: card.lit ? Util.alpha(card.glow.color, 0.5 + 0.45 * Number(card.glow.strength))
-      : Util.alpha(card.sentence.urgent ? Commons.Color.urgent : card.accent, card.sentence.urgent ? 0.6 : 0.32)
+    border.color: card.lit ? Util.alpha(card.glow.color, 0.55 + 0.45 * Number(card.glow.strength))
+      : Util.alpha(card.sentence.urgent ? Commons.Color.urgent : card.accent, card.sentence.urgent ? 0.65 : 0.34)
     opacity: panel.reveal
     transform: Translate { y: (1 - panel.reveal) * 12 }
 
@@ -1514,16 +1718,22 @@ Panel {
       corner: card.radius
     }
 
-    // A lit edge in the subscription's own colour: which card is which, from
-    // across the room.
+    // A tapered luminous crown along the top edge: which card is which, from
+    // across the room, brightening dynamically with live burn.
     Rectangle {
       anchors.top: parent.top
       anchors.horizontalCenter: parent.horizontalCenter
-      width: parent.width - Style.space(24)
+      width: parent.width - Style.space(12)
       height: 2
       radius: 1
-      color: card.accent
-      opacity: 0.35 + 0.5 * Math.min(1, panel.rateNow(card.agent) / Math.max(1, panel.rateHour(card.agent) * 2 + 1))
+      gradient: Gradient {
+        orientation: Gradient.Horizontal
+        GradientStop { position: 0.0; color: "transparent" }
+        GradientStop { position: 0.18; color: card.accent }
+        GradientStop { position: 0.82; color: card.accent }
+        GradientStop { position: 1.0; color: "transparent" }
+      }
+      opacity: 0.48 + 0.52 * Math.min(1, panel.rateNow(card.agent) / Math.max(1, panel.rateHour(card.agent) * 2 + 1))
     }
 
     ColumnLayout {
@@ -1533,10 +1743,34 @@ Panel {
       spacing: Style.space(panel.cardsWrapped ? 3 : panel.tight(8, 6, 4))
       clip: true
 
-      // ── name · tier · verdict ──────────────────────────────────────────
+      // ── name · status pip · tier · verdict ─────────────────────────────
       RowLayout {
         Layout.fillWidth: true
-        spacing: Style.space(8)
+        spacing: Style.space(7)
+        // Live flight-deck status orb: pulses when tokens are moving right now.
+        Item {
+          readonly property bool hot: panel.rateNow(card.agent) > 0
+          Layout.preferredWidth: Style.space(8)
+          Layout.preferredHeight: Style.space(8)
+          Rectangle {
+            visible: parent.hot
+            anchors.centerIn: parent
+            width: Style.space(13)
+            height: width
+            radius: width / 2
+            color: Util.alpha(card.accent, 0.25)
+            opacity: 0.4 + 0.6 * Math.abs(Math.sin(panel.widget.emberPhase * 1.6))
+          }
+          Rectangle {
+            anchors.centerIn: parent
+            width: Style.space(6)
+            height: width
+            radius: width / 2
+            color: parent.hot ? card.accent : card.active ? Util.alpha(card.accent, 0.72) : "transparent"
+            border.width: parent.hot || card.active ? 0 : 1
+            border.color: Util.alpha(card.accent, 0.45)
+          }
+        }
         Text {
           text: panel.agentName(card.agent).toUpperCase()
           textFormat: Text.PlainText
@@ -1544,6 +1778,7 @@ Panel {
           font.family: panel.fontFamily
           font.pixelSize: Style.font.title
           font.bold: true
+          font.letterSpacing: 0.8
           elide: Text.ElideRight
           Layout.minimumWidth: 0
         }
@@ -1588,9 +1823,13 @@ Panel {
         readonly property bool ahead: card.live !== null && !behind && card.live.banked >= 0.01
         readonly property color tone: behind ? (card.live.spent || card.live.behind > 0.05 ? Commons.Color.urgent : Qt.lighter(Commons.Color.urgent, 1.35))
           : ahead ? panel.widget.gaugeColor(0.2) : panel.foreground
-        color: Util.alpha(tone, 0.10)
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0.0; color: Util.alpha(standing.tone, 0.16) }
+          GradientStop { position: 1.0; color: Util.alpha(standing.tone, 0.05) }
+        }
         border.width: 1
-        border.color: Util.alpha(tone, card.isPick ? 0.9 : 0.3)
+        border.color: Util.alpha(tone, card.isPick ? 0.9 : 0.36)
         RowLayout {
           anchors.fill: parent
           anchors.leftMargin: Style.space(10)
@@ -1653,9 +1892,13 @@ Panel {
         Layout.fillWidth: true
         implicitHeight: Style.space(panel.cardsWrapped ? 24 : panel.tight(32, 30, 28))
         radius: Style.space(6)
-        color: Util.alpha(tone, 0.10)
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0.0; color: Util.alpha(shortWindow.tone, 0.17) }
+          GradientStop { position: 1.0; color: Util.alpha(shortWindow.tone, 0.05) }
+        }
         border.width: 1
-        border.color: Util.alpha(tone, 0.6)
+        border.color: Util.alpha(tone, 0.65)
         RowLayout {
           anchors.fill: parent
           anchors.leftMargin: Style.space(10)
@@ -2277,6 +2520,12 @@ Panel {
             font.family: panel.fontFamily
             font.pixelSize: Style.font.title
             font.bold: true
+            font.letterSpacing: 1.0
+          }
+          Pill {
+            visible: panel.pluginVersion !== ""
+            text: "v" + panel.pluginVersion
+            tone: panel.widget.claudeHot
           }
           Caption { Layout.fillWidth: true; text: "everything Burn Bar can show, and how" }
           Button {
@@ -2288,236 +2537,284 @@ Panel {
         GridLayout {
           Layout.fillWidth: true
           columns: 3
-          columnSpacing: Style.space(18)
+          columnSpacing: Style.space(14)
           rowSpacing: Style.space(8)
 
           // ── column 1: what gets a card and a lane ──────────────────────
-          ColumnLayout {
+          Rectangle {
             Layout.fillWidth: true
-            Layout.alignment: Qt.AlignTop
+            Layout.fillHeight: true
             Layout.preferredWidth: 1
-            spacing: Style.space(4)
-            PanelSectionHeader {
-              Layout.fillWidth: true
-              text: "SUBSCRIPTIONS  ·  TICK ANY"
-              foreground: panel.foreground
-              fontFamily: panel.fontFamily
-            }
-            Repeater {
-              model: panel.viewOptions()
-              delegate: SetupRow {
-                required property var modelData
-                readonly property string liveNote: modelData.id === "" || modelData.id === "local" ? "" : panel.paceNote(modelData.id)
-                mark: modelData.current ? "☑" : "☐"
-                on: modelData.current
-                label: modelData.label
-                note: liveNote
-                tone: modelData.accent
-                noteUrgent: /^rest|^spent/.test(liveNote)
-                onActivated: panel.chooseView(modelData.id)
+            implicitHeight: setupCol1.implicitHeight + Style.space(18)
+            radius: Style.space(8)
+            color: Util.alpha(panel.foreground, 0.024)
+            border.width: 1
+            border.color: Util.alpha(panel.foreground, 0.08)
+            ColumnLayout {
+              id: setupCol1
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Style.space(9)
+              spacing: Style.space(4)
+              PanelSectionHeader {
+                Layout.fillWidth: true
+                text: "SUBSCRIPTIONS  ·  TICK ANY"
+                foreground: panel.foreground
+                fontFamily: panel.fontFamily
               }
-            }
-            Caption {
-              Layout.fillWidth: true
-              wrapMode: Text.WordWrap
-              elide: Text.ElideNone
-              text: "A ticked subscription gets a card in the cockpit and a lane on the bar. Unticked, it has neither."
-            }
+              Repeater {
+                model: panel.viewOptions()
+                delegate: SetupRow {
+                  required property var modelData
+                  readonly property string liveNote: modelData.id === "" || modelData.id === "local" ? "" : panel.paceNote(modelData.id)
+                  mark: modelData.current ? "☑" : "☐"
+                  on: modelData.current
+                  label: modelData.label
+                  note: liveNote
+                  tone: modelData.accent
+                  noteUrgent: /^rest|^spent/.test(liveNote)
+                  onActivated: panel.chooseView(modelData.id)
+                }
+              }
+              Caption {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
+                text: "A ticked subscription gets a card in the cockpit and a lane on the bar. Unticked, it has neither."
+              }
 
-            PanelSectionHeader {
-              Layout.fillWidth: true
-              text: "WARNINGS"
-              foreground: panel.foreground
-              fontFamily: panel.fontFamily
-            }
-            SetupRow {
-              // The same refresh glyph the header button uses: the plain arrow is not
-              // in the panel font and rendered as a stray hook.
-              mark: "󰑐"
-              label: "Warn me again"
-              note: panel.widget.acknowledgedCount > 0
-                ? panel.widget.acknowledgedCount + " dismissed" : "nothing dismissed"
-              onActivated: panel.widget.clearPaceAck()
+              PanelSectionHeader {
+                Layout.fillWidth: true
+                text: "WARNINGS"
+                foreground: panel.foreground
+                fontFamily: panel.fontFamily
+              }
+              SetupRow {
+                // The same refresh glyph the header button uses: the plain arrow is not
+                // in the panel font and rendered as a stray hook.
+                mark: "󰑐"
+                label: "Warn me again"
+                note: panel.widget.acknowledgedCount > 0
+                  ? panel.widget.acknowledgedCount + " dismissed" : "nothing dismissed"
+                onActivated: panel.widget.clearPaceAck()
+              }
             }
           }
 
           // ── column 2: what the cards say ───────────────────────────────
-          ColumnLayout {
+          Rectangle {
             Layout.fillWidth: true
-            Layout.alignment: Qt.AlignTop
+            Layout.fillHeight: true
             Layout.preferredWidth: 1
-            spacing: Style.space(4)
-            PanelSectionHeader {
-              Layout.fillWidth: true
-              text: "CARD HEADLINE"
-              foreground: panel.foreground
-              fontFamily: panel.fontFamily
-            }
-            SetupRow {
-              mark: panel.heroMode === "budget" ? "◉" : "○"
-              on: panel.heroMode === "budget"
-              label: "Budget"
-              note: "how much is spent, and will it last"
-              onActivated: panel.widget.setHeroMode("budget")
-            }
-            SetupRow {
-              mark: panel.heroMode === "tokens" ? "◉" : "○"
-              on: panel.heroMode === "tokens"
-              label: "Tokens"
-              note: "raw burn in the window"
-              onActivated: panel.widget.setHeroMode("tokens")
-            }
-
-            PanelSectionHeader {
-              Layout.fillWidth: true
-              text: "CARD GLOW  ·  WHAT LIGHTS A CARD UP"
-              foreground: panel.foreground
-              fontFamily: panel.fontFamily
-            }
-            Repeater {
-              model: panel.glowOptions
-              delegate: SetupRow {
-                required property var modelData
-                mark: panel.glowMode === modelData.id ? "◉" : "○"
-                on: panel.glowMode === modelData.id
-                label: modelData.label
-                note: modelData.note
-                onActivated: panel.widget.setGlowMode(modelData.id)
+            implicitHeight: setupCol2.implicitHeight + Style.space(18)
+            radius: Style.space(8)
+            color: Util.alpha(panel.foreground, 0.024)
+            border.width: 1
+            border.color: Util.alpha(panel.foreground, 0.08)
+            ColumnLayout {
+              id: setupCol2
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Style.space(9)
+              spacing: Style.space(4)
+              PanelSectionHeader {
+                Layout.fillWidth: true
+                text: "CARD HEADLINE"
+                foreground: panel.foreground
+                fontFamily: panel.fontFamily
               }
-            }
+              SetupRow {
+                mark: panel.heroMode === "budget" ? "◉" : "○"
+                on: panel.heroMode === "budget"
+                label: "Budget"
+                note: "how much is spent, and will it last"
+                onActivated: panel.widget.setHeroMode("budget")
+              }
+              SetupRow {
+                mark: panel.heroMode === "tokens" ? "◉" : "○"
+                on: panel.heroMode === "tokens"
+                label: "Tokens"
+                note: "raw burn in the window"
+                onActivated: panel.widget.setHeroMode("tokens")
+              }
 
-            PanelSectionHeader {
-              Layout.fillWidth: true
-              text: "BUDGET WINDOWS"
-              foreground: panel.foreground
-              fontFamily: panel.fontFamily
-            }
-            SetupRow {
-              mark: panel.showSessionWindows ? "☑" : "☐"
-              on: panel.showSessionWindows
-              label: "5-hour windows"
-              note: panel.showSessionWindows ? "always" : "only when Claude's bites"
-              onActivated: panel.widget.toggleSessionWindows()
-            }
-
-            PanelSectionHeader {
-              Layout.fillWidth: true
-              text: "HISTORY WINDOW"
-              foreground: panel.foreground
-              fontFamily: panel.fontFamily
-            }
-            RowLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
+              PanelSectionHeader {
+                Layout.fillWidth: true
+                text: "CARD GLOW  ·  WHAT LIGHTS A CARD UP"
+                foreground: panel.foreground
+                fontFamily: panel.fontFamily
+              }
               Repeater {
-                model: [180, 360, 720, 1440]
-                delegate: Rectangle {
-                  id: chip
-                  required property int modelData
-                  readonly property bool on: Math.round(panel.windowMinutes) === modelData
-                  Layout.fillWidth: true
-                  implicitHeight: Style.space(28)
-                  radius: height / 2
-                  color: chip.on ? Util.alpha(panel.foreground, 0.16) : chipHover.hovered ? Util.alpha(panel.foreground, 0.08) : "transparent"
-                  border.width: 1
-                  border.color: Util.alpha(panel.foreground, chip.on ? 0.55 : 0.2)
-                  HoverHandler { id: chipHover }
-                  Body {
-                    anchors.centerIn: parent
-                    text: panel.widget.windowLabel(chip.modelData)
-                    font.bold: chip.on
-                  }
-                  MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: panel.widget.persist({ windowMinutes: chip.modelData })
+                model: panel.glowOptions
+                delegate: SetupRow {
+                  required property var modelData
+                  mark: panel.glowMode === modelData.id ? "◉" : "○"
+                  on: panel.glowMode === modelData.id
+                  label: modelData.label
+                  note: modelData.note
+                  onActivated: panel.widget.setGlowMode(modelData.id)
+                }
+              }
+
+              PanelSectionHeader {
+                Layout.fillWidth: true
+                text: "BUDGET WINDOWS"
+                foreground: panel.foreground
+                fontFamily: panel.fontFamily
+              }
+              SetupRow {
+                mark: panel.showSessionWindows ? "☑" : "☐"
+                on: panel.showSessionWindows
+                label: "5-hour windows"
+                note: panel.showSessionWindows ? "always" : "only when Claude's bites"
+                onActivated: panel.widget.toggleSessionWindows()
+              }
+
+              PanelSectionHeader {
+                Layout.fillWidth: true
+                text: "HISTORY WINDOW"
+                foreground: panel.foreground
+                fontFamily: panel.fontFamily
+              }
+              // Connected segmented control bar for the history window.
+              Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: Style.space(32)
+                radius: Style.space(7)
+                color: Util.alpha(panel.foreground, 0.04)
+                border.width: 1
+                border.color: Util.alpha(panel.foreground, 0.10)
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.margins: Style.space(3)
+                  spacing: Style.space(4)
+                  Repeater {
+                    model: [180, 360, 720, 1440]
+                    delegate: Rectangle {
+                      id: chip
+                      required property int modelData
+                      readonly property bool on: Math.round(panel.windowMinutes) === modelData
+                      Layout.fillWidth: true
+                      Layout.fillHeight: true
+                      radius: Style.space(5)
+                      color: chip.on ? Util.alpha(panel.widget.claudeHot, 0.24)
+                        : chipHover.hovered ? Util.alpha(panel.foreground, 0.09) : "transparent"
+                      border.width: 1
+                      border.color: chip.on ? Util.alpha(panel.widget.claudeHot, 0.72) : "transparent"
+                      Behavior on color { ColorAnimation { duration: 150 } }
+                      HoverHandler { id: chipHover }
+                      Body {
+                        anchors.centerIn: parent
+                        text: panel.widget.windowLabel(chip.modelData)
+                        color: chip.on ? panel.widget.claudeHot : panel.foreground
+                        font.bold: chip.on
+                      }
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: panel.widget.persist({ windowMinutes: chip.modelData })
+                      }
+                    }
                   }
                 }
               }
             }
-
           }
 
           // ── column 3: how the strip on the bar behaves ─────────────────
-          ColumnLayout {
+          Rectangle {
             Layout.fillWidth: true
-            Layout.alignment: Qt.AlignTop
+            Layout.fillHeight: true
             Layout.preferredWidth: 1
-            spacing: Style.space(4)
-            PanelSectionHeader {
-              Layout.fillWidth: true
-              text: "THE STRIP ON THE BAR"
-              foreground: panel.foreground
-              fontFamily: panel.fontFamily
-            }
-            SetupRow {
-              mark: panel.widget.flames ? "☑" : "☐"
-              on: panel.widget.flames
-              label: "Pace flames"
-              note: "one flame per pace state instead of the strip"
-              onActivated: panel.widget.persist({ look: panel.widget.flames ? "strip" : "flames" })
-            }
-            SetupRow {
-              mark: panel.optOn("showGauges", true) ? "☑" : "☐"
-              on: panel.optOn("showGauges", true)
-              label: "Quota gauges"
-              note: "a fuel gauge per subscription"
-              onActivated: panel.flip("showGauges", true)
-            }
-            SetupRow {
-              mark: panel.optOn("advice", true) ? "☑" : "☐"
-              on: panel.optOn("advice", true)
-              label: "Suggest a sub"
-              note: "when nothing is over pace"
-              onActivated: panel.flip("advice", true)
-            }
-            SetupRow {
-              mark: panel.optOn("showAccounts", true) ? "☑" : "☐"
-              on: panel.optOn("showAccounts", true)
-              label: "Account names"
-              note: "who each sub is signed in as"
-              onActivated: panel.flip("showAccounts", true)
-            }
-            SetupRow {
-              mark: panel.optOn("showLocal", true) ? "☑" : "☐"
-              on: panel.optOn("showLocal", true)
-              label: "Local GPU lane"
-              note: "when this machine has one"
-              onActivated: panel.flip("showLocal", true)
-            }
-            SetupRow {
-              mark: panel.optOn("stretch", false) ? "☑" : "☐"
-              on: panel.optOn("stretch", false)
-              label: "Fill the room beside it"
-              note: "off = a fixed size"
-              onActivated: panel.flip("stretch", false)
-            }
-            SetupRow {
-              mark: panel.optOn("emberFlicker", true) ? "☑" : "☐"
-              on: panel.optOn("emberFlicker", true)
-              label: "Ember flicker"
-              note: "live cells breathe"
-              onActivated: panel.flip("emberFlicker", true)
-            }
-            SetupRow {
-              mark: panel.optOn("sparks", true) ? "☑" : "☐"
-              on: panel.optOn("sparks", true)
-              label: "Rising sparks"
-              note: "on fresh burn"
-              onActivated: panel.flip("sparks", true)
-            }
-            SetupRow {
-              mark: panel.optOn("themeColors", true) ? "☑" : "☐"
-              on: panel.optOn("themeColors", true)
-              label: "Follow theme colours"
-              note: "else the built-in ramp"
-              onActivated: panel.flip("themeColors", true)
-            }
-            Caption {
-              Layout.fillWidth: true
-              wrapMode: Text.WordWrap
-              elide: Text.ElideNone
-              text: "Widths, refresh intervals and the Ollama address are numbers, and live with the rest of the bar's settings in the shell."
+            implicitHeight: setupCol3.implicitHeight + Style.space(18)
+            radius: Style.space(8)
+            color: Util.alpha(panel.foreground, 0.024)
+            border.width: 1
+            border.color: Util.alpha(panel.foreground, 0.08)
+            ColumnLayout {
+              id: setupCol3
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Style.space(9)
+              spacing: Style.space(4)
+              PanelSectionHeader {
+                Layout.fillWidth: true
+                text: "THE STRIP ON THE BAR"
+                foreground: panel.foreground
+                fontFamily: panel.fontFamily
+              }
+              SetupRow {
+                mark: panel.widget.flames ? "☑" : "☐"
+                on: panel.widget.flames
+                label: "Pace flames"
+                note: "one flame per pace state instead of the strip"
+                onActivated: panel.widget.persist({ look: panel.widget.flames ? "strip" : "flames" })
+              }
+              SetupRow {
+                mark: panel.optOn("showGauges", true) ? "☑" : "☐"
+                on: panel.optOn("showGauges", true)
+                label: "Quota gauges"
+                note: "a fuel gauge per subscription"
+                onActivated: panel.flip("showGauges", true)
+              }
+              SetupRow {
+                mark: panel.optOn("advice", true) ? "☑" : "☐"
+                on: panel.optOn("advice", true)
+                label: "Suggest a sub"
+                note: "when nothing is over pace"
+                onActivated: panel.flip("advice", true)
+              }
+              SetupRow {
+                mark: panel.optOn("showAccounts", true) ? "☑" : "☐"
+                on: panel.optOn("showAccounts", true)
+                label: "Account names"
+                note: "who each sub is signed in as"
+                onActivated: panel.flip("showAccounts", true)
+              }
+              SetupRow {
+                mark: panel.optOn("showLocal", true) ? "☑" : "☐"
+                on: panel.optOn("showLocal", true)
+                label: "Local GPU lane"
+                note: "when this machine has one"
+                onActivated: panel.flip("showLocal", true)
+              }
+              SetupRow {
+                mark: panel.optOn("stretch", false) ? "☑" : "☐"
+                on: panel.optOn("stretch", false)
+                label: "Fill the room beside it"
+                note: "off = a fixed size"
+                onActivated: panel.flip("stretch", false)
+              }
+              SetupRow {
+                mark: panel.optOn("emberFlicker", true) ? "☑" : "☐"
+                on: panel.optOn("emberFlicker", true)
+                label: "Ember flicker"
+                note: "live cells breathe"
+                onActivated: panel.flip("emberFlicker", true)
+              }
+              SetupRow {
+                mark: panel.optOn("sparks", true) ? "☑" : "☐"
+                on: panel.optOn("sparks", true)
+                label: "Rising sparks"
+                note: "on fresh burn"
+                onActivated: panel.flip("sparks", true)
+              }
+              SetupRow {
+                mark: panel.optOn("themeColors", true) ? "☑" : "☐"
+                on: panel.optOn("themeColors", true)
+                label: "Follow theme colours"
+                note: "else the built-in ramp"
+                onActivated: panel.flip("themeColors", true)
+              }
+              Caption {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
+                text: "Widths, refresh intervals and the Ollama address are numbers, and live with the rest of the bar's settings in the shell."
+              }
             }
           }
         }
@@ -2631,13 +2928,60 @@ Panel {
           }
         }
 
-        // ── the cards ───────────────────────────────────────────────────────
-        // One per subscription that is ticked in the right-click menu, side by
-        // side, equal width, and all of it on screen: width is the remedy here,
-        // never a scrollbar. The model is a fixed list - a list rebuilt on every
-        // tick would destroy and recreate the cards, and a recreated Counter
-        // snaps straight to its target instead of counting up.
-        // ── guidance: what to do, before any of the data ───────────────────
+        // ── fleet burn share ribbon ─────────────────────────────────────────
+        // A 4px proportional spectrum of every active AI + local/hex offload
+        // right under the hero header so the entire fleet balance reads in 50ms.
+        // Hidden in 2-row wrapped mode to keep worst-case height strictly under Law 17.
+        Item {
+          id: fleetRibbon
+          readonly property var segments: {
+            var s = panel.svc
+            if (!s) return []
+            var raw = [
+              { id: "agy",    v: panel.showAgy ? Number(s.agyTotal || 0) : 0,       c: panel.widget.agyHot },
+              { id: "claude", v: panel.showClaude ? Number(s.claudeTotal || 0) : 0, c: panel.widget.claudeHot },
+              { id: "codex",  v: panel.showCodex ? Number(s.codexTotal || 0) : 0,   c: panel.widget.codexHot },
+              { id: "grok",   v: panel.showGrok ? Number(s.grokTotal || 0) : 0,     c: panel.widget.grokHot },
+              { id: "kimi",   v: panel.showKimi ? Number(s.kimiTotal || 0) : 0,     c: panel.widget.kimiHot },
+              { id: "zcode",  v: panel.showZcode ? Number(s.zcodeTotal || 0) : 0,   c: panel.widget.zcodeHot },
+              { id: "hex",    v: panel.hexShown ? Number(s.hexTotal || 0) : 0,      c: panel.widget.hexHot },
+              { id: "local",  v: panel.showLocal ? Number(s.localTotal || 0) : 0,   c: panel.widget.localHot }
+            ]
+            var sum = 0, out = []
+            for (var i = 0; i < raw.length; i++) if (raw[i].v > 0) sum += raw[i].v
+            if (sum <= 0) return []
+            for (var j = 0; j < raw.length; j++)
+              if (raw[j].v > 0) out.push({ id: raw[j].id, frac: raw[j].v / sum, color: raw[j].c })
+            return out
+          }
+          visible: !panel.cardsWrapped && segments.length > 0
+          Layout.fillWidth: true
+          implicitHeight: visible ? Style.space(4) : 0
+          Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            color: Util.alpha(panel.foreground, 0.06)
+          }
+          Row {
+            anchors.fill: parent
+            spacing: Style.space(2)
+            Repeater {
+              model: fleetRibbon.segments
+              delegate: Rectangle {
+                required property var modelData
+                height: fleetRibbon.height
+                radius: height / 2
+                width: Math.max(Style.space(4),
+                  (fleetRibbon.width - Math.max(0, fleetRibbon.segments.length - 1) * Style.space(2))
+                    * modelData.frac * panel.reveal)
+                color: modelData.color
+                Behavior on width { NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
+              }
+            }
+          }
+        }
+
+        // ── guidance: tactical dispatch strip, before any of the data ──────
         // Only with two or more subscriptions: one sub leaves nothing to choose
         // between. Never the local GPU: this is about where you stand on your
         // plans, not about where work should run.
@@ -2647,22 +2991,51 @@ Panel {
           Layout.fillWidth: true
           implicitHeight: visible ? Style.space(panel.tight(38, 34, 30)) : 0
           radius: Style.cornerRadius
-          color: Util.alpha(panel.guideTone, 0.10)
+          gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: Util.alpha(panel.guideTone, 0.20) }
+            GradientStop { position: 0.45; color: Util.alpha(panel.guideTone, 0.09) }
+            GradientStop { position: 1.0; color: Util.alpha(panel.guideTone, 0.035) }
+          }
           border.width: 1
-          border.color: Util.alpha(panel.guideTone, 0.45)
+          border.color: Util.alpha(panel.guideTone, 0.55)
           opacity: panel.reveal
+          Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(10)
+            height: 1
+            gradient: Gradient {
+              orientation: Gradient.Horizontal
+              GradientStop { position: 0.0; color: Util.alpha(panel.guideTone, 0.85) }
+              GradientStop { position: 0.6; color: Util.alpha(panel.guideTone, 0.25) }
+              GradientStop { position: 1.0; color: "transparent" }
+            }
+          }
           RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: Style.space(14)
+            anchors.leftMargin: Style.space(10)
             anchors.rightMargin: Style.space(14)
             spacing: Style.space(12)
-            Text {
-              textFormat: Text.PlainText
-              text: (panel.guidance.pick !== "" ? "▶  " : "◷  ") + panel.guideHeadline.toUpperCase()
+            // High-contrast avionics annunciator badge for the primary directive.
+            Rectangle {
+              implicitWidth: guideBadgeText.implicitWidth + Style.space(16)
+              implicitHeight: Math.max(Style.space(20), guideBar.height - Style.space(10))
+              radius: Style.space(5)
               color: panel.guideTone
-              font.family: panel.fontFamily
-              font.pixelSize: Style.font.title
-              font.bold: true
+              Text {
+                id: guideBadgeText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: (panel.guidance.pick !== "" ? "▶ " : "◷ ") + panel.guideHeadline.toUpperCase()
+                color: "#0b0f17"
+                font.family: panel.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+                font.letterSpacing: 0.6
+              }
             }
             Body {
               Layout.fillWidth: true
@@ -2704,9 +3077,13 @@ Panel {
             Layout.minimumWidth: 0
             implicitHeight: visible ? localBody.implicitHeight + Style.space(panel.tight(26, 22, 20)) : 0
             radius: Style.cornerRadius
-            color: Util.alpha(panel.widget.localHot, 0.055)
+            gradient: Gradient {
+              GradientStop { position: 0.0; color: Util.alpha(panel.widget.localHot, 0.11) }
+              GradientStop { position: 0.30; color: Util.alpha(panel.widget.localHot, 0.045) }
+              GradientStop { position: 1.0; color: Util.alpha(panel.widget.localHot, 0.022) }
+            }
             border.width: 1
-            border.color: Util.alpha(panel.localState, 0.32)
+            border.color: Util.alpha(panel.localState, 0.38)
             opacity: panel.reveal
             transform: Translate { y: (1 - panel.reveal) * 12 }
 
@@ -2722,11 +3099,17 @@ Panel {
             Rectangle {
               anchors.top: parent.top
               anchors.horizontalCenter: parent.horizontalCenter
-              width: parent.width - Style.space(24)
+              width: parent.width - Style.space(12)
               height: 2
               radius: 1
-              color: panel.localState
-              opacity: panel.localActive ? 0.85 : 0.35
+              gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: "transparent" }
+                GradientStop { position: 0.18; color: panel.localState }
+                GradientStop { position: 0.82; color: panel.localState }
+                GradientStop { position: 1.0; color: "transparent" }
+              }
+              opacity: panel.localActive ? 0.95 : 0.48
             }
 
             ColumnLayout {

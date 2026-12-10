@@ -2055,9 +2055,15 @@ BarWidget {
           width: parent.width
           height: cell.cellHeight
           radius: Style.spaceReal(1)
-          color: cell.tint
+          // Subtle vertical thermal gradient: hotter glowing tip over a deeper
+          // ember base, pure GPU-composited with zero extra timers.
+          gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.lighter(cell.tint, 1.18) }
+            GradientStop { position: 0.5; color: cell.tint }
+            GradientStop { position: 1.0; color: Qt.darker(cell.tint, 1.25) }
+          }
           // Age fades toward the outer edge.
-          opacity: 0.58 + 0.42 * cell.recency
+          opacity: 0.60 + 0.40 * cell.recency
           // Rectangle.border.width defaults to 1, not 0. Left implicit it
           // outlines every cell and the lane reads as a hollow comb.
           border.width: 0
@@ -2126,7 +2132,8 @@ BarWidget {
       anchors.fill: parent
       radius: width / 2
       color: Util.alpha(gauge.accent, gauge.unknown ? 0.06 : 0.14)
-      border.width: 0
+      border.width: 1
+      border.color: Util.alpha(gauge.accent, gauge.unknown ? 0.10 : 0.24)
       Behavior on color { ColorAnimation { duration: 400 } }
     }
     Rectangle {
@@ -2137,10 +2144,12 @@ BarWidget {
       radius: width / 2
       height: gauge.unknown || !(gauge.percent > 0) ? 0 : Math.max(1, parent.height * Math.min(1, gauge.percent))
       visible: !gauge.unknown
-      color: gauge.paceColor
+      gradient: Gradient {
+        GradientStop { position: 0.0; color: Qt.lighter(gauge.paceColor, 1.18) }
+        GradientStop { position: 1.0; color: Qt.darker(gauge.paceColor, 1.12) }
+      }
       border.width: 0
       Behavior on height { NumberAnimation { duration: 900; easing.type: Easing.OutCubic } }
-      Behavior on color { ColorAnimation { duration: 400 } }
 
       // Quota nearly gone gets its own heartbeat; you should not have to read
       // a number to learn you are about to be cut off. Gated on the gauge
@@ -2157,10 +2166,10 @@ BarWidget {
     Rectangle {
       visible: !gauge.unknown && gauge.elapsed >= 0 && gauge.elapsed <= 1
       anchors.horizontalCenter: parent.horizontalCenter
-      width: parent.width
-      height: 1
+      width: parent.width + 1
+      height: Math.max(1, Style.spaceReal(1.5))
       y: Math.round(parent.height * (1 - Math.min(1, Math.max(0, gauge.elapsed)))) - 1
-      color: Util.alpha(gauge.accent, 0.85)
+      color: Util.alpha(root.whiteHot, 0.90)
       Behavior on y { NumberAnimation { duration: 900; easing.type: Easing.OutCubic } }
     }
   }
@@ -2241,8 +2250,12 @@ BarWidget {
         id: pill
         anchors.fill: parent
         radius: height / 2
-        color: root.stripChip.color
-        border.width: 0
+        gradient: Gradient {
+          GradientStop { position: 0.0; color: Qt.lighter(root.stripChip.color, 1.12) }
+          GradientStop { position: 1.0; color: root.stripChip.color }
+        }
+        border.width: 1
+        border.color: Util.alpha(root.whiteHot, 0.28)
 
         // Only a warning pulses. Advice sits still: it is an offer, not an alarm.
         readonly property bool beating: overChip.visible && root.visible && root.stripChip.advice !== true
@@ -2254,10 +2267,11 @@ BarWidget {
         id: chipText
         anchors.centerIn: parent
         text: overChip.label
-        color: "#11141a"
+        color: "#0c1017"
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.font.caption
         font.bold: true
+        font.letterSpacing: 0.4
       }
 
       // Never drawn: they exist so the chip can ask how wide each candidate
@@ -2303,10 +2317,10 @@ BarWidget {
       Rectangle {
         anchors.fill: parent
         visible: flameView.boxed
-        color: "transparent"
-        radius: 3 * root.flameUnit
+        color: Util.alpha("#060a10", 0.42)
+        radius: 3.5 * root.flameUnit
         border.width: 1
-        border.color: Qt.rgba(root.flameInk.r, root.flameInk.g, root.flameInk.b, 0.45)
+        border.color: Qt.rgba(root.flameInk.r, root.flameInk.g, root.flameInk.b, 0.52)
       }
       Repeater {
         model: root.flames ? root.flameItems : []
@@ -2322,6 +2336,22 @@ BarWidget {
           y: (flameView.boxed ? 1 : 0) * root.flameUnit
         }
       }
+    }
+
+    // Recessed instrument housing behind the strip so Burn Bar reads as a
+    // precision machined telemetry module on any Omarchy bar theme.
+    Rectangle {
+      visible: !root.flames && graph.width > 0
+      x: graph.x - Style.spaceReal(2)
+      y: graph.y - Style.spaceReal(2)
+      width: graph.width + Style.spaceReal(4)
+      height: graph.height + Style.spaceReal(4)
+      radius: Style.spaceReal(4)
+      color: Util.alpha(root.bar ? root.bar.background : Commons.Color.background, 0.34)
+      border.width: 1
+      border.color: root.broken
+        ? Util.alpha(Commons.Color.urgent, 0.72)
+        : Util.alpha(root.bar ? root.bar.barForeground : Commons.Color.foreground, 0.14)
     }
 
     Item {

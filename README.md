@@ -1,20 +1,82 @@
-# Burn Bar
+![Burn Bar 3.0 Hero Banner](assets/banner.jpg)
 
-An Omarchy bar widget for everyone paying for more than one AI subscription. It
-reads what **this machine actually uses** (Claude, Codex, Grok, Kimi, Zcode,
-Google Antigravity, and local or shared Ollama when present) and turns it into
-one live thermal strip in the bar, plus a click-to-open cockpit. Since 2.1 it
-does not stop at data: it tells you **what to do**. Which sub has budget in the
-bank, which one needs a rest and until when, and which one to reach for next.
+# Burn Bar 3.0
+
+[![Version](https://img.shields.io/badge/version-3.0.0-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
+[![Platform](https://img.shields.io/badge/Omarchy-Shell%20Plugin-ff7a18?style=flat-square&labelColor=0b111d)](manifest.json)
+[![Tests](https://img.shields.io/badge/tests-435%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
+[![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square&labelColor=0b111d)](LICENSE)
+
+An Omarchy bar widget and flight-deck cockpit for everyone paying for more than
+one AI subscription. It reads what **this machine actually uses** (Google
+Antigravity, Claude, Codex, Grok, Kimi, Zcode, local NVIDIA/AMD/Jetson GPUs,
+and shared Ollama boxes) and turns it into one machined thermal strip (or
+compact Pace Flames) in the bar, plus a zero-scroll click-to-open cockpit that
+tells you **what to do**: which subscription has budget in the bank, which one
+needs a rest and until when, and which one to reach for next.
+
+## What's New in 3.0
+
+- **Precision Flight-Deck Visual Overhaul:** Machined recessed strip bezel,
+  vertical thermal cell gradients, haloed white-hot even-pace cursors, a live
+  **Fleet Burn Share Ribbon** across the cockpit header, high-contrast tactical
+  dispatch callsign badges, calibrated quarter-grid Burndown flight plots with
+  target reticles and dry-out diamonds, luminous card crowns with live status
+  orbs, and real animated QML toggle pills + radio reticles in SETUP.
+- **Google Antigravity (`agy`) & Shared Ollama (`hex`) Support:** Full
+  Antigravity transcript, quota, tier, and paused-snapshot tracking on the far
+  left of the strip and cockpit, plus whole-box shared Ollama monitoring and
+  optional multi-client `/_meter/usage` telemetry.
+- **Pace Flames Mode:** Opt-in compact icon mode showing one flame per pace
+  state (hot to cold) inside an obsidian capsule when you want glanceable pace
+  without a full strip.
+- **Zero-Scroll Responsive 2-Row Cockpit (Law 17):** Automatic density
+  tightening, 960 px ceiling clamping, 2-row `GridLayout` wrapping for 6-8
+  cards, and bounded in-place list boxes so every card and control stays on
+  screen at once with zero page scrolling or clipping.
+- **76-Bug Full-Stack Audit & Security Hardening:** Early collector locking,
+  RFC 9112 framing and concurrency/size bounds in `ollama-meter.py`, shell-safe
+  `sh -s` SSH telemetry, `Esc` auto-repeat protection, and 435 automated tests.
 
 ![The Burn Bar cockpit: a guidance banner, then one card per subscription](docs/img/cockpit.png)
 
-Everything in these screenshots is real. They were captured from the plugin
-itself, running on one day of recorded usage from the author's own machine:
-16.1M tokens in 24 hours across 2,404 turns and 75 sessions. Claude had spent
-10% of its week with 5% of the week gone. Codex was at 100% with six days still
-to run. Grok had spent 3% with half its week behind it. Nothing was drawn by
-hand; the captions and callouts are the only things added.
+Everything in the UI screenshots below is real, captured directly from the
+running plugin on recorded daily usage (16.1M tokens in 24 hours across 2,404
+turns and 75 sessions). Nothing in the UI captures was fabricated; the captions
+and callouts are the only annotations added.
+
+## System Architecture
+
+![Burn Bar 3.0 System Architecture](assets/architecture.jpg)
+
+```mermaid
+flowchart LR
+  subgraph Sources["Telemetry Sources"]
+    Cloud["6 Cloud AI Lanes\n(Antigravity, Claude, Codex, Grok, Kimi, Zcode)"]
+    LocalGPU["Local GPU Telemetry\n(NVIDIA, AMD sysfs, Jetson, Ollama)"]
+    SharedMeter["Shared Ollama Box\n(ollama-meter HTTP Proxy + Local Ledger)"]
+  end
+
+  subgraph Engine["Collection & Background Service"]
+    Collect["bin/burnbar-collect\n(Incremental Cache, Limits, Pace Math)"]
+    Status["bin/burnbar-local-status\n& bin/burnbar-local-control"]
+    Svc["Service.qml\n(State, Timers, SIGKILL Watchdogs)"]
+  end
+
+  subgraph Deck["Omarchy Flight Deck"]
+    Strip["BarWidget.qml\n(Thermal Heat Strip & Pace Flames)"]
+    Cockpit["BurnPanel.qml\n(Zero-Scroll Cockpit & Setup Deck)"]
+  end
+
+  Cloud --> Collect
+  LocalGPU --> Status
+  LocalGPU --> Collect
+  SharedMeter --> Collect
+  Collect --> Svc
+  Status --> Svc
+  Svc --> Strip
+  Svc --> Cockpit
+```
 
 ## What it tells you to do
 

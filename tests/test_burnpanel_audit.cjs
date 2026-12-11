@@ -507,3 +507,13 @@ test("HEX remote GPU telemetry wiring in Service.qml, BurnPanel.qml, and BarWidg
   assert.match(qml, /label:\s*panel\.hasHexGpu \? "1M AVG %" : "SWAPS"/);
   assert.match(barQml, /svc\.hexGpu && svc\.hexGpu\.busyPct !== undefined/);
 });
+
+test("HISTORY WINDOW uses 5h (300m) instead of 6h (360m) to match 5-hour provider windows", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo, "manifest.json"), "utf8"));
+  const svcQml = fs.readFileSync(path.join(repo, "Service.qml"), "utf8");
+  assert.match(qml, /model:\s*\[180,\s*300,\s*720,\s*1440\]/);
+  assert.equal(manifest.barWidget.defaults.windowMinutes, 300);
+  const wmSchema = manifest.barWidget.schema.find((s) => s.key === "windowMinutes");
+  assert.equal(wmSchema.defaultValue, 300);
+  assert.match(svcQml, /boundedInt\("windowMinutes",\s*300,\s*30,\s*1440\)/);
+});

@@ -51,7 +51,7 @@ Local:   the ollama-meter journal on the box that runs Ollama (nano, a
 Two clocks. The strip and chart use grid-aligned buckets so cells march instead
 of jittering; every headline number (totals, rates, turns, activity, split,
 by-model) is computed over the exact trailing window from the timestamped
-points, so "last 6h" means the last 360 minutes and "1 HOUR" means 60.
+points, so "last 5h" means the last 300 minutes and "1 HOUR" means 60.
 """
 
 import base64
@@ -144,7 +144,7 @@ USAGE = """burnbar-collect: bucket Claude, Codex, Grok, Kimi, Zcode and Antigrav
 usage: burnbar-collect [--window MIN] [--buckets N] [--no-local]
                        [--meter-host HOST] [--meter-unit UNIT] [--hex-url URL] [--print]
 
-  --window MIN       minutes the strip reaches back (30..1440, default 360)
+  --window MIN       minutes the strip reaches back (30..1440, default 300)
   --buckets N        cells per cloud agent (6..240, default 12)
   --no-local         skip the local lane and its ssh/HTTP probes entirely
   --meter-host HOST  ssh alias of the Ollama box, or localhost (default localhost)
@@ -169,7 +169,7 @@ if {"-h", "--help"} & set(sys.argv[1:]):
     sys.exit(0)
 
 
-WINDOW_MIN = int_arg("--window", 360, 30, 1440)
+WINDOW_MIN = int_arg("--window", 300, 30, 1440)
 BUCKETS = int_arg("--buckets", 12, 6, 240)
 BUCKET_MS = round(WINDOW_MIN * 60_000 / BUCKETS)
 METER_HOST = str_arg("--meter-host", os.environ.get("BURNBAR_LOCAL_HOST") or "localhost", 128)

@@ -497,7 +497,7 @@ BarWidget {
     return Math.round(percent * 100) + "%"
   }
 
-  // "6h", "1h40m", "30m", never a window rounded to the nearest hour.
+  // "5h", "1h40m", "30m", never a window rounded to the nearest hour.
   function windowLabel(minutes) {
     var m = Math.round(Number(minutes) || 0)
     var h = Math.floor(m / 60), r = m % 60
@@ -534,7 +534,7 @@ BarWidget {
     // the state Fred caught seconds after a shell restart, 2026-09-20.
     if (!svc.ready) return "Burn Bar: collecting…"
     if (zone === zoneFlames) return flamesTooltip()
-    var span = windowLabel(svc.windowMinutes || 360)
+    var span = windowLabel(svc.windowMinutes || 300)
     if (zone === zoneClaude)
       return "CLAUDE  ·  " + compact(svc.claudeTotal) + " tokens / last " + span + accountLine("claude")
         + "\nnow " + compact(svc.claudeLatest) + " this bucket  ·  " + svc.claudeSessions + " sessions"

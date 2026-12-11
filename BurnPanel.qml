@@ -321,8 +321,8 @@ Panel {
 
   // ── derived cloud metrics ─────────────────────────────────────────────────
   readonly property var buckets: svc ? svc.buckets : []
-  readonly property real bucketMinutes: svc ? Math.max(0.25, svc.bucketMinutes) : 30
-  readonly property real windowMinutes: svc ? svc.windowMinutes : 360
+  readonly property real bucketMinutes: svc ? Math.max(0.25, svc.bucketMinutes) : 25
+  readonly property real windowMinutes: svc ? svc.windowMinutes : 300
 
   // Rates come from the collector's exact trailing sums, tokens in the last
   // 5 and 60 minutes from timestamped points, and the exact window total.
@@ -2727,7 +2727,7 @@ Panel {
                   anchors.margins: Style.space(3)
                   spacing: Style.space(4)
                   Repeater {
-                    model: [180, 360, 720, 1440]
+                    model: [180, 300, 720, 1440]
                     delegate: Rectangle {
                       id: chip
                       required property int modelData

@@ -345,7 +345,7 @@ Item {
   readonly property int limitsRefreshSec: boundedInt("limitsRefreshSec", 300, 60, 3600)
   // A record older than three refresh intervals (never under 15 min) is stale.
   readonly property int limitsStaleMs: Math.max(900, 3 * limitsRefreshSec) * 1000
-  readonly property int windowMinutes: boundedInt("windowMinutes", 360, 30, 1440)
+  readonly property int windowMinutes: boundedInt("windowMinutes", 300, 30, 1440)
   onWindowMinutesChanged: if (settingsSynced) collect()
   // Must match BarWidget.cellCount exactly: the widget draws one cell per
   // bucket, so a mismatch makes the strip cover less time than it claims.

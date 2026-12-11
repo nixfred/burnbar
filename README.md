@@ -399,7 +399,7 @@ Burning now also lights the local GPU card while the GPU is working.
 
 Every option in one place, three framed avionics columns, no scrolling. Burn Bar
 3.0 uses authored QML animated pill toggle switches, precision radio reticles, a
-version badge, and a connected segmented `HISTORY WINDOW` selector (`3h`, `6h`,
+version badge, and a connected segmented `HISTORY WINDOW` selector (`3h`, `5h`,
 `12h`, `24h`). Each row writes through the bar, so it survives a restart, and
 the notes beside each subscription carry the same live guidance as the cards.
 
@@ -719,7 +719,7 @@ Set from the Omarchy plugin settings UI, or in `shell.json`.
 | `maxWidth` | 2400 | Ceiling for the fill, px |
 | `stretchGap` | 14 | Breathing room kept between the strip and the neighbour it grows towards, px |
 | `bars` | 12 | Cells per cloud agent (the collector makes exactly this many buckets) |
-| `windowMinutes` | 360 | How far back the cloud lanes and the cockpit chart reach |
+| `windowMinutes` | 300 | How far back the cloud lanes and the cockpit chart reach (5 hours by default, aligned with 5-hour provider windows) |
 | `refreshIntervalSec` | 5 | Collector cadence |
 | `limitsRefreshSec` | 300 | How often Omarchy's usage collectors are asked for fresh Claude, Codex, and Antigravity plan limits (60-3600) |
 | `showGauges` | true | Weekly/monthly quota columns beside the cloud lanes |
@@ -735,7 +735,7 @@ Set from the Omarchy plugin settings UI, or in `shell.json`.
 | `emberFlicker` | true | Live flicker on hot cells |
 | `sparks` | true | Rising embers while anything is burning |
 
-Bucket length is `windowMinutes / bars`, so the defaults give twelve 30-minute
+Bucket length is `windowMinutes / bars`, so the defaults give twelve 25-minute
 buckets on the strip and the same twelve in the cockpit chart.
 
 ### Width

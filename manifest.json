@@ -49,7 +49,7 @@
       "maxWidth": 2400,
       "stretchGap": 14,
       "bars": 12,
-      "windowMinutes": 360,
+      "windowMinutes": 300,
       "refreshIntervalSec": 5,
       "limitsRefreshSec": 300,
       "showGauges": true,
@@ -161,10 +161,10 @@
         "key": "windowMinutes",
         "type": "integer",
         "label": "History window (minutes)",
-        "description": "How far back the cloud lanes reach. 360 = six hours.",
+        "description": "How far back the cloud lanes reach. 300 = five hours (matching 5-hour provider windows).",
         "min": 30,
         "max": 1440,
-        "defaultValue": 360
+        "defaultValue": 300
       },
       {
         "key": "refreshIntervalSec",

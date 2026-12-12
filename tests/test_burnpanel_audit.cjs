@@ -544,3 +544,9 @@ test("Multi-plan shortWindow, HEX swap-thrash guard, and offload guideAside wiri
   assert.match(qml, /panel\.widget\.hexOffload\.ready[\s\S]*hex idle/);
   assert.match(qml, /panel\.widget\.hexThrash[\s\S]*new model evicts it/);
 });
+
+test("Hero subtitle leads with reset countdown and gives line 2 full card width", () => {
+  const heroBlock = extractBlock(qml, "id: heroRow");
+  assert.match(heroBlock, /return \(String\(primary\.resetsAt \|\| ""\) !== "" \? "resets in " \+ panel\.untilText\(primary\.resetsAt\) : "window untouched"\)/);
+  assert.match(heroBlock, /RowLayout \{[\s\S]*⇄ " \+ \(panel\.heroMode === "budget" \? "tokens" : "budget"\)/);
+});

@@ -1882,7 +1882,7 @@ Panel {
               // Banked time climbs a second every second while the sub is left
               // alone, so it is printed as a clock: that is what "it slowly comes
               // back to budget" looks like.
-              : standing.ahead ? panel.widget.clockSpan(card.live.bankedMs) + " in the bank"
+              : standing.ahead ? panel.widget.clockSpan(card.live.bankedMs) + " ahead"
                   + (standing.rough ? "  ·  used since it was measured" : standing.held ? "  ·  holds while you burn" : "")
               : "spend evenly and it lasts"
           }
@@ -1991,23 +1991,37 @@ Panel {
           }
           ColumnLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             Layout.alignment: Qt.AlignVCenter
             spacing: 0
-            Caption {
+            RowLayout {
               Layout.fillWidth: true
-              font.bold: true
-              color: panel.foreground
-              text: card.agent === "hex"
-                ? (panel.hasHexGpu && Number(panel.svc.hexGpu.vramTotalGb || 0) > 0
-                    ? "GPU memory of " + Math.round(Number(panel.svc.hexGpu.vramTotalGb)) + " GB  ·  "
-                      + panel.hexWarmCount + " Ollama warm (" + Math.round(Number(panel.sv("hex", "ResidentGb", 0))) + " GB)"
-                    : "resident now  ·  " + panel.hexWarmCount + " warm of " + panel.sv("hex", "Installed", 0) + " installed")
-                : (card.budgetHero && card.primary)
-                ? "of " + panel.windowShort(card.primary.label) + " budget spent"
-                : "tokens  ·  last " + panel.widget.windowLabel(panel.windowMinutes)
+              spacing: Style.space(6)
+              Caption {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                font.bold: true
+                color: panel.foreground
+                text: card.agent === "hex"
+                  ? (panel.hasHexGpu && Number(panel.svc.hexGpu.vramTotalGb || 0) > 0
+                      ? "GPU memory of " + Math.round(Number(panel.svc.hexGpu.vramTotalGb)) + " GB  ·  "
+                        + panel.hexWarmCount + " Ollama warm (" + Math.round(Number(panel.sv("hex", "ResidentGb", 0))) + " GB)"
+                      : "resident now  ·  " + panel.hexWarmCount + " warm of " + panel.sv("hex", "Installed", 0) + " installed")
+                  : (card.budgetHero && card.primary)
+                  ? "of " + panel.windowShort(card.primary.label) + " budget spent"
+                  : "tokens  ·  last " + panel.widget.windowLabel(panel.windowMinutes)
+              }
+              Caption {
+                // Lives on line 1 so line 2 gets full width to the card edge and
+                // never clips the reset countdown on narrow cards.
+                visible: card.agent !== "hex"
+                text: "⇄ " + (panel.heroMode === "budget" ? "tokens" : "budget")
+                color: heroFlip.containsMouse ? panel.foreground : panel.dim
+              }
             }
             Caption {
               Layout.fillWidth: true
+              Layout.minimumWidth: 0
               text: {
                 void panel.tick
                 // Held in a local: primary can go null a beat before budgetHero
@@ -2021,16 +2035,17 @@ Panel {
                   // anything being spent (14% to 8% on Plus to Heavy).
                   var pc = card.planChange
                   var change = pc && Number(pc.at) > 0
-                    ? (pc.direction === "up" ? "upgraded to " : pc.direction === "down" ? "moved down to " : "plan now ")
-                      + String(pc.to) + " " + Qt.formatDateTime(new Date(Number(pc.at)), "ddd h:mm AP") + "  ·  " : ""
-                  return panel.widget.compact(card.total) + " tokens  ·  "
-                    + (gift > 0 ? "bonus reset " + Qt.formatDateTime(new Date(gift), "ddd h:mm AP") + "  ·  " : "")
+                    ? "  ·  " + (pc.direction === "up" ? "upgraded to " : pc.direction === "down" ? "moved down to " : "plan now ")
+                      + String(pc.to) + " " + Qt.formatDateTime(new Date(Number(pc.at)), "ddd h:mm AP") : ""
+                  // Reset time leads so a narrow card can never elide it.
+                  return (String(primary.resetsAt || "") !== "" ? "resets in " + panel.untilText(primary.resetsAt) : "window untouched")
+                    + "  ·  " + panel.widget.compact(card.total) + " tokens"
+                    + (gift > 0 ? "  ·  bonus reset " + Qt.formatDateTime(new Date(gift), "ddd h:mm AP") : "")
                     + change
-                    + (String(primary.resetsAt || "") !== "" ? "resets in " + panel.untilText(primary.resetsAt) : "window untouched")
                 }
                 if (card.primary && !card.primaryUnknown)
-                  return Math.round(Number(card.primary.percent) * 100) + "% of " + panel.windowShort(card.primary.label)
-                    + (String(card.primary.resetsAt || "") !== "" ? "  ·  resets in " + panel.untilText(card.primary.resetsAt) : "  ·  window untouched")
+                  return (String(card.primary.resetsAt || "") !== "" ? "resets in " + panel.untilText(card.primary.resetsAt) : "window untouched")
+                    + "  ·  " + Math.round(Number(card.primary.percent) * 100) + "% of " + panel.windowShort(card.primary.label)
                 if (card.agent === "hex") {
                   if (panel.hexState() !== "") return panel.hexState()
                   if (panel.hasHexGpu) {
@@ -2044,12 +2059,6 @@ Panel {
                 return panel.sv(card.agent, "Turns", 0) + " turns  ·  " + panel.sv(card.agent, "Sessions", 0) + " sessions"
               }
             }
-          }
-          Caption {
-            // A bare arrow was the whole affordance; it now names where it goes.
-            visible: card.agent !== "hex"
-            text: "⇄ " + (panel.heroMode === "budget" ? "tokens" : "budget")
-            color: heroFlip.containsMouse ? panel.foreground : panel.dim
           }
         }
         MouseArea {

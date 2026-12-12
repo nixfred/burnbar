@@ -332,13 +332,15 @@ function evalWorstPace(opts) {
     svc,
     root: { broken: !!opts.broken, paceAck: opts.paceAck || {} },
     urgent: '#ff0000',
-    Qt: { lighter: c => c + ':light' },
+    gaugeWarn: '#f5a623',
+    Qt: { lighter: c => c + ':light', formatDateTime: () => '4:40 PM' },
     focusOk: opts.focusOk || (() => true),
     liveFor: opts.liveFor || (() => null),
     claudeSessionHeat: opts.heat || { hot: false, stage: 0, resetsMs: 0 },
+    worstSessionHeat: opts.heat || { hot: false, stage: 0, resetsMs: 0, agent: '' },
   };
   vm.createContext(ctx);
-  for (const fn of ['paceStage', 'spanShort', 'sessionOutranks', 'sessionChipWords']) {
+  for (const fn of ['subName', 'paceStage', 'spanShort', 'sessionOutranks', 'sessionChipWords', 'stopClockChip']) {
     vm.runInContext(extractFn(fn), ctx);
   }
   return vm.runInContext('(() => ' + extractPropBlock('worstPace') + ')()', ctx);
@@ -607,6 +609,8 @@ test('BAR-9: zoneAgy shows asOfText for snapshots; flamesTooltip distinguishes s
     svc, broken: false, showAccounts: false,
     zoneClaude: 0, zoneCodex: 1, zoneGrok: 2, zoneLocal: 3, zoneKimi: 4, zoneZcode: 5, zoneAgy: 6, zoneFlames: 7,
     claudeSessionHeat: { hot: false },
+    hexOffload: { ready: false, model: '', vramGb: 0 },
+    hexThrash: { thrashing: false, swaps: 0, threshold: 6, anchorId: '', anchorMs: 0 },
     guidance: { count: 1, pick: '', urgent: false },
     flameRows: [
       { id: 'claude', state: 'unknown' },
@@ -621,10 +625,10 @@ test('BAR-9: zoneAgy shows asOfText for snapshots; flamesTooltip distinguishes s
     Date: class extends Date { static now() { return NOW; } },
   };
   vm.createContext(ctx);
-  for (const fn of ['compact', 'windowLabel', 'accountLine', 'quotaText', 'adviceLines', 'standingText',
-    'liveFor', 'standingAt', 'subBurning', 'subName', 'subLimits', 'subMeta', 'isSessionLabel',
-    'primaryLimit', 'limitUsable', 'isSnapshot', 'snapshotOutrun', 'asOfText', 'paceLive', 'paceMargin',
-    'windowWord', 'spanWords', 'zoneTooltip', 'flamesTooltip']) {
+  for (const fn of ['compact', 'windowLabel', 'accountLine', 'quotaText', 'adviceLines', 'sessionTipLine', 'standingText',
+    'liveFor', 'standingAt', 'subBurning', 'subName', 'subLimits', 'subMeta', 'isSessionLabel', 'sessionLimit',
+    'sessionHeat', 'sessionHeatFor', 'primaryLimit', 'limitUsable', 'isSnapshot', 'snapshotOutrun', 'asOfText',
+    'paceLive', 'paceMargin', 'windowWord', 'spanWords', 'zoneTooltip', 'flamesTooltip']) {
     vm.runInContext(extractFn(fn), ctx);
   }
 
@@ -805,4 +809,58 @@ test('Pace flames stay legible (>= 3.0:1) on dark muted themes and keep fire > c
   assert.ok(cSteady >= 3.0, `steady flame contrast must stay >= 3.0:1 on dark muted themes, got ${cSteady.toFixed(2)}`);
   assert.match(qml, /fillColor:\s*Util\.alpha\(pf\.tint,\s*0\.22\)/);
   assert.match(qml, /strokeWidth:\s*1\.25/);
+});
+
+test('Stop-clock chip, HEX offload autopilot, and swap-thrash guard pure helpers behave accurately', () => {
+  const ctx = {};
+  vm.createContext(ctx);
+  for (const fn of ['stopClockChip', 'hexOffloadInfo', 'hexThrashInfo', 'guideBlocked']) {
+    vm.runInContext(extractFn(fn), ctx);
+  }
+  const clock = (ms) => 'T+' + Math.round((ms - NOW) / 60e3) + 'm';
+
+  // Stop-clock picks soonest actionable (<12h) non-over, non-acked stopAtMs.
+  const chip = ctx.stopClockChip([
+    { id: 'claude', label: 'CLAUDE', pace: { stopAtMs: NOW + 3 * HOUR, resetsMs: NOW + 2 * DAY }, live: { spent: false, over: false }, ack: false },
+    { id: 'codex', label: 'CODEX', pace: { stopAtMs: NOW + 45 * 60e3, resetsMs: NOW + 2 * DAY }, live: { spent: false, over: false }, ack: false },
+    { id: 'grok', label: 'GROK', pace: { stopAtMs: NOW + 20 * 60e3, resetsMs: NOW + 2 * DAY }, live: { spent: false, over: true }, ack: false },
+    { id: 'kimi', label: 'KIMI', pace: { stopAtMs: NOW + 15 * HOUR, resetsMs: NOW + 5 * DAY }, live: { spent: false, over: false }, ack: false },
+  ], NOW, clock, '#f5a623');
+  assert.equal(chip.text, 'CODEX STOP T+45m');
+  assert.equal(chip.short, 'STOP T+45m');
+  assert.equal(chip.key, 'codex|stop');
+  assert.equal(chip.advice, false, '<1h stop clock pulses');
+
+  // >1h away stop clock stays calm (advice: true)
+  const calmStop = ctx.stopClockChip([
+    { id: 'claude', label: 'CLAUDE', pace: { stopAtMs: NOW + 3 * HOUR, resetsMs: NOW + 2 * DAY }, live: { spent: false, over: false }, ack: false },
+  ], NOW, clock, '#f5a623');
+  assert.equal(calmStop.advice, true);
+
+  // Acked stop clock stays hidden
+  assert.equal(ctx.stopClockChip([
+    { id: 'claude', label: 'CLAUDE', pace: { stopAtMs: NOW + 3 * HOUR, resetsMs: NOW + 2 * DAY }, live: { spent: false, over: false }, ack: true },
+  ], NOW, clock, '#f5a623'), null);
+
+  // hexOffloadInfo: ready only when online, warm model loaded, inflight==0, GPU<60%
+  assert.deepEqual(Object.assign({}, ctx.hexOffloadInfo(true, [{ name: 'qwen3-coder:30b', vramGb: 18 }], { inflight: 0 }, { busyPct: 20 })),
+    { ready: true, model: 'qwen3-coder:30b', vramGb: 18 });
+  assert.equal(ctx.hexOffloadInfo(true, [{ name: 'qwen3-coder:30b' }], { inflight: 1 }, { busyPct: 10 }).ready, false);
+  assert.equal(ctx.hexOffloadInfo(true, [{ name: 'qwen3-coder:30b' }], { inflight: 0 }, { busyPct: 85 }).ready, false);
+  assert.equal(ctx.hexOffloadInfo(false, [{ name: 'qwen3-coder:30b' }], { inflight: 0 }, {}).ready, false);
+  assert.equal(ctx.hexOffloadInfo(true, [], { inflight: 0 }, {}).ready, false);
+
+  // hexThrashInfo: detects thrash at >= max(6, windowHours) and names longest-warm anchor model
+  const thr = ctx.hexThrashInfo(18, { 'model-a': 3_600_000, 'model-b': 18_000_000 }, 720);
+  assert.equal(thr.thrashing, true);
+  assert.equal(thr.threshold, 12);
+  assert.equal(thr.anchorId, 'model-b');
+  assert.equal(thr.anchorMs, 18_000_000);
+  assert.equal(ctx.hexThrashInfo(5, { 'model-a': 3_600_000 }, 300).thrashing, false);
+
+  // guideBlocked blocks any provider tagged on hot session heat, and defaults untagged heat to claude
+  assert.equal(ctx.guideBlocked('codex', false, { hot: true, agent: 'codex' }), true);
+  assert.equal(ctx.guideBlocked('claude', false, { hot: true, agent: 'codex' }), false);
+  assert.equal(ctx.guideBlocked('claude', false, { hot: true }), true);
+  assert.equal(ctx.guideBlocked('codex', false, { hot: true }), false);
 });

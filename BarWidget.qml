@@ -520,10 +520,26 @@ BarWidget {
   // one to reach for. The same words the cockpit uses.
   function adviceLines(id) {
     // Bare: the quota line above this one already says when a snapshot was taken.
-    var st = standingText(id, Date.now(), true)
+    var now = Date.now()
+    var st = standingText(id, now, true)
     var g = guidance
     var mark = g && g.count >= 2 && g.pick === id ? "\n▶ the one to use " + (g.urgent ? "now" : "next") : ""
-    return (st !== "" ? "\n" + st : "") + mark
+    var live = liveFor(id, now)
+    var sh = sessionHeatFor(id, now)
+    var offload = hexOffload.ready && ((live && (live.spent || live.over)) || sh.hot)
+      ? "\n▶ hex idle  ·  " + hexOffload.model + " warm" : ""
+    return (st !== "" ? "\n" + st : "") + mark + offload
+  }
+
+  function sessionTipLine(id) {
+    var now = Date.now()
+    var sh = sessionHeatFor(id, now)
+    if (!sh.hot) return ""
+    var prim = primaryLimit(id)
+    if (prim && /session|5-hour/i.test(String(prim.label || ""))) return ""
+    return "\n5-hour window " + Math.round(sh.used * 100) + "%  ·  resets "
+      + Qt.formatDateTime(new Date(sh.resetsMs), "h:mm AP")
+      + " (in " + spanWords(sh.resetsMs - now) + ")"
   }
 
   function zoneTooltip(zone) {
@@ -541,20 +557,20 @@ BarWidget {
       return "CLAUDE  ·  " + compact(svc.claudeTotal) + " tokens / last " + span + accountLine("claude")
         + "\nnow " + compact(svc.claudeLatest) + " this bucket  ·  " + svc.claudeSessions + " sessions"
         + "\nweekly quota " + quotaText(svc.claudeWeekly, svc.claudeLimitsMeasuredAt)
-        + (claudeSessionHeat.hot ? "\n5-hour window " + Math.round(claudeSessionHeat.used * 100) + "%  ·  resets "
-            + Qt.formatDateTime(new Date(claudeSessionHeat.resetsMs), "h:mm AP")
-            + " (in " + spanWords(claudeSessionHeat.resetsMs - Date.now()) + ")" : "")
+        + sessionTipLine("claude")
         + adviceLines("claude")
     if (zone === zoneCodex)
       return "CODEX  ·  " + compact(svc.codexTotal) + " tokens / last " + span + accountLine("codex")
         + "\nnow " + compact(svc.codexLatest) + " this bucket  ·  " + svc.codexSessions + " sessions"
         + "\nweekly quota " + quotaText(svc.codexWeekly, svc.codexLimitsMeasuredAt)
+        + sessionTipLine("codex")
         + adviceLines("codex")
     if (zone === zoneKimi)
       return "KIMI  ·  " + compact(svc.kimiTotal) + " tokens / last " + span + accountLine("kimi")
         + "\nnow " + compact(svc.kimiLatest) + " this bucket  ·  " + svc.kimiSessions + " sessions"
         + "\n" + (svc.kimiPlanTier !== "" ? svc.kimiPlanTier + " plan" : "plan unknown")
         + "  ·  monthly quota " + quotaText(svc.kimiMonthly, svc.kimiLimitsMeasuredAt)
+        + sessionTipLine("kimi")
         + adviceLines("kimi")
     if (zone === zoneZcode)
       return "ZCODE  ·  " + compact(svc.zcodeTotal) + " tokens / last " + span + accountLine("zcode")
@@ -568,6 +584,7 @@ BarWidget {
         + quotaText(svc.agyQuota, svc.agyLimitsMeasuredAt)
         + (svc.agyQuota >= 0 && asOfText("agy") !== "" ? "  ·  " + asOfText("agy") : "")
         + (svc.agyLimitsStatus !== "" ? "\n" + svc.agyLimitsStatus : "")
+        + sessionTipLine("agy")
         + adviceLines("agy")
     if (zone === zoneGrok)
       return "GROK  ·  " + compact(svc.grokTotal) + " tokens / last " + span + accountLine("grok")
@@ -576,6 +593,7 @@ BarWidget {
         + "weekly quota " + quotaText(svc.grokWeekly, svc.grokLimitsMeasuredAt)
         + (svc.grokWeekly >= 0 && asOfText("grok") !== "" ? "  ·  " + asOfText("grok") : "")
         + (svc.grokLimitsStatus !== "" ? "\n" + svc.grokLimitsStatus : "")
+        + sessionTipLine("grok")
         + adviceLines("grok")
     if (zone === zoneLocal)
       return svc.localHost.toUpperCase() + "  ·  " + (!svc.localOnline
@@ -599,6 +617,10 @@ BarWidget {
                     + (svc.hexGpu.tempC !== undefined ? " " + Math.round(Number(svc.hexGpu.tempC)) + "°C" : "")
                   : "")
               + (svc.hexBoxConfigured && !svc.hexBoxOnline ? "  ·  box unreachable" : "")
+              + (hexThrash.thrashing
+                  ? "\n⚠ swap thrash: " + hexThrash.swaps + " swaps"
+                    + (hexThrash.anchorId !== "" ? " (" + hexThrash.anchorId + " warm longest; loading another evicts it)" : "")
+                  : "")
             : "")
     return ""
   }
@@ -1055,6 +1077,80 @@ BarWidget {
     try { paceAckFile.setText(JSON.stringify(next)) } catch (e) { /* a warning is not worth a crash */ }
   }
 
+  // Pick the soonest actionable daily stop-clock (within 12h, before reset,
+  // not already spent/over) so the strip can show "STOP 4:40P" before today's
+  // share runs out. Pure, so it is tested.
+  function stopClockChip(rows, nowMs, clockFn, warnColor) {
+    var now = Number(nowMs) || Date.now()
+    var best = null
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i]
+      if (!r || !r.pace || r.ack) continue
+      if (r.live && (r.live.spent || r.live.over)) continue
+      var stopAt = Number(r.pace.stopAtMs) || 0
+      var resets = Number(r.pace.resetsMs) || 0
+      if (!(stopAt > now && stopAt - now <= 12 * 3600000)) continue
+      if (resets > 0 && stopAt >= resets) continue
+      if (!best || stopAt < best.stopAt) {
+        best = { id: r.id, label: r.label, stopAt: stopAt, resets: resets }
+      }
+    }
+    if (!best) return null
+    var stamp = clockFn(best.stopAt)
+    var prefix = best.id === "agy" ? "AGY" : best.label
+    return {
+      text: prefix + " STOP " + stamp,
+      short: "STOP " + stamp,
+      third: stamp,
+      mult: "STOP",
+      stage: 1,
+      key: best.id + "|stop",
+      resets: best.resets,
+      color: warnColor,
+      stopClock: true,
+      advice: (best.stopAt - now) > 3600000,
+    }
+  }
+
+  // Shared Ollama box readiness for offload hints: online, at least one model
+  // warm, nothing in flight, and GPU not already heavily loaded. Pure.
+  function hexOffloadInfo(online, loaded, all, gpu) {
+    if (online !== true || !Array.isArray(loaded) || loaded.length === 0)
+      return { ready: false, model: "", vramGb: 0 }
+    if (all && Number(all.inflight || 0) > 0)
+      return { ready: false, model: "", vramGb: 0 }
+    if (gpu && gpu.busyPct !== undefined && Number(gpu.busyPct) >= 60)
+      return { ready: false, model: "", vramGb: 0 }
+    var first = loaded[0]
+    var name = first && first.name ? String(first.name) : ""
+    return { ready: name !== "", model: name, vramGb: first ? Number(first.vramGb || 0) : 0 }
+  }
+  readonly property var hexOffload: hexOffloadInfo(
+    svc ? svc.hexBoxOnline : false,
+    svc ? svc.hexBoxLoaded : [],
+    svc ? svc.hexAll : ({}),
+    svc ? svc.hexGpu : ({}))
+
+  // Detect frequent model evictions on the shared Ollama box and name the
+  // longest-warm anchor model that a new load would evict. Pure.
+  function hexThrashInfo(swaps, warmMs, windowMinutes) {
+    var s = Math.max(0, Number(swaps) || 0)
+    var hrs = Math.max(1, Math.round((Number(windowMinutes) || 300) / 60))
+    var threshold = Math.max(6, hrs)
+    var bestId = "", bestMs = 0
+    if (warmMs && typeof warmMs === "object") {
+      for (var k in warmMs) {
+        var v = Number(warmMs[k] || 0)
+        if (v > bestMs) { bestMs = v; bestId = String(k) }
+      }
+    }
+    return { thrashing: s >= threshold, swaps: s, threshold: threshold, anchorId: bestId, anchorMs: bestMs }
+  }
+  readonly property var hexThrash: hexThrashInfo(
+    svc ? svc.hexSwaps : 0,
+    svc ? svc.hexWarmMs : ({}),
+    svc ? svc.windowMinutes : 300)
+
   // The worst window on this machine, when one is past its even-spend pace.
   // Empty when everything is on track, which is the point: the chip below only
   // exists while it has something to say.
@@ -1069,6 +1165,7 @@ BarWidget {
                 ["KIMI", svc.kimiMonthlyPace, "kimi|monthly", svc.kimiMonthly],
                 ["ANTIGRAVITY", svc.agyQuotaPace, "agy|quota", Math.min(1, svc.agyQuota)]]
     var best = none
+    var stopCandidates = []
     for (var i = 0; i < rows.length; i++) {
       var pace = rows[i][1]
       if (!pace) continue
@@ -1077,6 +1174,13 @@ BarWidget {
       var key = rows[i][2]
       var id = key.split("|")[0]
       if (!focusOk(id)) continue
+      var live = liveFor(id, now)
+      var stopAck = root.paceAck ? root.paceAck[id + "|stop"] : null
+      var stopResets = Number(pace.resetsMs) || 0
+      stopCandidates.push({
+        id: id, label: rows[i][0], pace: pace, live: live,
+        ack: !!(stopAck && Number(stopAck.stage) >= 1 && Number(stopAck.resets) === stopResets),
+      })
       var r = Number(pace.ratio)
       if (!(r > 1.05)) continue
       var stage = paceStage(r, rows[i][3])
@@ -1091,7 +1195,6 @@ BarWidget {
       // What to DO, not how bad: "7.6x OVER" made Fred ask whether 1.0x meant
       // on target. A multiplier is data; "rest it 7 hours" is guidance. The
       // colour and the pulse still carry the severity.
-      var live = liveFor(id, now)
       if (live && !live.spent && !live.over) continue
       var mult = (r >= 10 ? Math.round(r) : r.toFixed(1)) + "x"
       var word = !live ? mult + " OVER" : live.spent ? "SPENT" : "REST " + spanShort(live.comeBackMs)
@@ -1100,18 +1203,24 @@ BarWidget {
                stage: stage, key: key, resets: resets,
                color: stage >= 2 || r > 1.5 ? urgent : Qt.lighter(urgent, 1.35), ratio: r }
     }
-    // A hot 5-hour window outranks a week that is merely over pace, not one
-    // that is spent or way over (sessionOutranks). Answered the same way,
-    // keyed to its own reset so the next 5-hour window starts unanswered.
-    var heat = claudeSessionHeat
-    if (sessionOutranks(best.stage, heat) && focusOk("claude")) {
-      var sseen = root.paceAck ? root.paceAck["claude|session"] : null
-      if (!(sseen && Number(sseen.stage) >= heat.stage && Number(sseen.resets) === heat.resetsMs)) {
-        var sw = sessionChipWords(heat, now)
-        return { text: sw.text, short: sw.short, third: sw.third, mult: sw.mult,
-                 stage: heat.stage, key: "claude|session", resets: heat.resetsMs,
-                 color: urgent, session: true }
-      }
+    // A hot 5-hour window on any visible plan outranks a week that is merely
+    // over pace, not one that is spent or way over (sessionOutranks). Answered
+    // the same way, keyed to its own reset so the next 5-hour window starts
+    // unanswered.
+    var heat = worstSessionHeat
+    if (sessionOutranks(best.stage, heat)) {
+      var sid = heat.agent || "claude"
+      var sname = sid === "agy" ? "AGY" : subName(sid).toUpperCase()
+      var sw = sessionChipWords(heat, now, sname)
+      return { text: sw.text, short: sw.short, third: sw.third, mult: sw.mult,
+               stage: heat.stage, key: sid + "|session", resets: heat.resetsMs,
+               color: urgent, session: true, sessionAgent: sid }
+    }
+    if (best.stage === 0) {
+      var stopChip = stopClockChip(stopCandidates, now, function(ms) {
+        return Qt.formatDateTime(new Date(ms), "h:mm AP").replace(" AM", "A").replace(" PM", "P")
+      }, gaugeWarn)
+      if (stopChip) return stopChip
     }
     return best
   }
@@ -1265,7 +1374,7 @@ BarWidget {
     if (!svc) return one("waiting")
     if (broken) return one("fault")
     if (!ready) return one("waiting")
-    var groups = flameGroups(flameRows, sessionClaimsPulse ? "claude" : "")
+    var groups = flameGroups(flameRows, sessionClaimsPulse ? (stripChip.sessionAgent || "claude") : "")
     return groups.length > 0 ? groups : one("unknown")
   }
   // The flame is drawn in 14 units, the bar's icon size at the default scale.
@@ -1553,15 +1662,16 @@ BarWidget {
   // the present. Every form names the 5-hour window, because "CLAUDE REST 2H"
   // already means the week. Once the dry moment has passed and the collector
   // has not re-measured yet, the window is running out now, not "in 1M". Pure.
-  function sessionChipWords(heat, nowMs) {
+  function sessionChipWords(heat, nowMs, agentLabel) {
     if (!heat || !heat.hot) return { text: "", short: "", third: "", mult: "" }
     var now = Number(nowMs) || Date.now()
     var outIn = heat.dryAt - now
+    var prefix = String(agentLabel || "CLAUDE").toUpperCase()
     var word = heat.reason === "spent" ? "SPENT, BACK " + spanShort(heat.resetsMs - now)
       : outIn > 0 ? "OUT IN " + spanShort(outIn) : "RUNNING OUT"
     var brief = heat.reason === "spent" ? "BACK " + spanShort(heat.resetsMs - now)
       : outIn > 0 ? "OUT " + spanShort(outIn) : "OUT NOW"
-    return { text: "CLAUDE 5-HOUR  " + word, short: "5H " + brief,
+    return { text: prefix + " 5-HOUR  " + word, short: "5H " + brief,
              third: "5H " + (heat.reason === "spent" ? "SPENT" : Math.round(heat.used * 100) + "%"),
              mult: "5H" }
   }
@@ -1582,12 +1692,51 @@ BarWidget {
     if (out !== "") forms.push(out)
     return forms
   }
-  // Claude is the only subscription this watches for now; the others' short
-  // windows stay behind the showSession switch.
+  // Rank multiple providers' hot 5-hour windows: spent (4) > dry+over (2) >
+  // dry (1), then earliest dryAt / resetsMs. Pure, so it is tested.
+  function pickWorstSessionHeat(candidates) {
+    var calm = { hot: false, reason: "", stage: 0, used: -1, resetsMs: 0, dryAt: 0, spent: false, agent: "" }
+    var best = calm
+    for (var i = 0; i < candidates.length; i++) {
+      var h = candidates[i]
+      if (!h || !h.hot) continue
+      if (!best.hot || h.stage > best.stage) { best = h; continue }
+      if (h.stage === best.stage) {
+        var hAt = h.dryAt > 0 ? h.dryAt : h.resetsMs
+        var bAt = best.dryAt > 0 ? best.dryAt : best.resetsMs
+        if (hAt > 0 && (bAt <= 0 || hAt < bAt)) best = h
+      }
+    }
+    return best
+  }
+  function sessionHeatFor(id, nowMs) {
+    var calm = { hot: false, reason: "", stage: 0, used: -1, resetsMs: 0, dryAt: 0, spent: false, agent: id }
+    var s = sessionLimit(id)
+    if (!s) return calm
+    var now = Number(nowMs) || Date.now()
+    var prim = primaryLimit(id)
+    var sameAsPrimary = !!(prim && /session|5-hour/i.test(String(prim.label || "")))
+    var h = sessionHeat(s, sameAsPrimary ? null : liveFor(id, now), standingAt(id, now))
+    h.agent = id
+    return h
+  }
   readonly property var claudeSessionHeat: {
     void (svc ? svc.limitsTick : 0)
-    var now = Date.now()
-    return sessionHeat(sessionLimit("claude"), liveFor("claude", now), standingAt("claude", now))
+    return sessionHeatFor("claude", Date.now())
+  }
+  readonly property var worstSessionHeat: {
+    void (svc ? svc.limitsTick : 0)
+    var now = Date.now(), ids = ["claude", "codex", "kimi", "agy", "grok"], out = []
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i]
+      if (!subMeta(id).present || !focusOk(id)) continue
+      var h = sessionHeatFor(id, now)
+      if (!h.hot) continue
+      var seen = root.paceAck ? root.paceAck[id + "|session"] : null
+      if (seen && Number(seen.stage) >= h.stage && Number(seen.resets) === h.resetsMs) continue
+      out.push(h)
+    }
+    return pickWorstSessionHeat(out)
   }
   function subBurning(id) {
     if (!svc) return false
@@ -1635,17 +1784,19 @@ BarWidget {
       // A snapshot cannot be re-measured, so it has to be further ahead before it
       // is worth acting on, and further still once it has been used since.
       rows.push({ id: id, live: liveFor(id, now), fresh: true,
-                  blocked: guideBlocked(id, sessionBlock(id) > 0, claudeSessionHeat),
+                  blocked: guideBlocked(id, sessionBlock(id) > 0, sessionHeatFor(id, now)),
                   minBank: !isSnapshot(id) ? 0 : snapshotOutrun(id) ? 0.25 : 0.10 })
     }
     guidance = guidePick(rows, guidance ? guidance.pick : "")
   }
-  // A sub the advice must not send anyone to. Claude's hot 5-hour window counts
-  // as well as a full one, so the strip never warns that Claude is running dry
-  // and recommends Claude in the same breath: one rule decides whether that
-  // window bites. Pure, so it is tested.
+  // A sub the advice must not send anyone to. Any hot 5-hour window counts as
+  // well as a full one, so the strip never warns that a sub is running dry and
+  // recommends it in the same breath: one rule decides whether that window
+  // bites. When heat carries no agent tag (legacy callers), it belongs to
+  // claude. Pure, so it is tested.
   function guideBlocked(id, sessionBlocked, heat) {
-    return !!sessionBlocked || (id === "claude" && !!(heat && heat.hot))
+    var owner = heat && heat.agent ? heat.agent : "claude"
+    return !!sessionBlocked || (!!(heat && heat.hot) && id === owner)
   }
   Timer { interval: 30000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.refreshGuidance() }
   Connections {
@@ -1721,7 +1872,17 @@ BarWidget {
   readonly property var adviceChip: {
     var none = { text: "", short: "", third: "", mult: "", color: urgent, advice: true }
     var g = guidance
-    if (!showAdvice || !g || g.count < 2 || g.pick === "" || pickBurning()) return none
+    if (!showAdvice || !g || g.count < 2) return none
+    if (g.pick === "") {
+      // Every cloud sub is resting or spent: if the shared Ollama box is idle
+      // with a model warm, offer it as the offload target.
+      if (g.rest.length > 0 && hexOffload.ready) {
+        return { text: "USE HEX", short: "HEX", third: "HEX", mult: "H",
+                 color: hexHot, advice: true }
+      }
+      return none
+    }
+    if (pickBurning()) return none
     var name = subName(g.pick).toUpperCase()
     return { text: "USE " + name,
              short: g.pick === "agy" ? "USE AGY" : name,

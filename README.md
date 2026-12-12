@@ -362,7 +362,8 @@ can read the entire fleet balance in 50 ms before scanning individual cards.
   line and their share of everything the model took in. That is a token share,
   not a cost saving.
 - *By model.* Spend split by model with share bars (plus a `BY CLIENT`
-  leaderboard on the `HEX` card when backed by `ollama-meter`).
+  leaderboard, optional remote GPU vitals, and swap-thrash eviction warning on
+  the `HEX` card when backed by an `ollama-meter` `/_meter/usage` proxy).
 
 The four places a subscription can stand, from the same capture:
 
@@ -376,12 +377,20 @@ The four places a subscription can stand, from the same capture:
 
 **5-hour session windows** are hidden by default, because the weekly and
 monthly windows are usually the ones that bite. Turn them on in SETUP and they
-take their place above the rest. Hidden or not, a full one still stops its sub
-from being suggested, and when Claude's is the one about to run out the Claude
-card shows it anyway: how much is gone, when it runs out first, then when it
-resets by the clock and counting down (a narrow card shortens the reset, never
-the run-out), and its own OVER / WAY OVER verdict when its ratio earns it,
-otherwise RUNNING DRY or SPENT. Calm, it stays out of the way.
+take their place above the rest. Hidden or not, a full or running-dry 5-hour
+window on any subscription (Claude, Codex, Kimi, Antigravity) keeps that sub out
+of the advice, can claim the strip's `5-HOUR` chip (with at most one pulse on
+screen), and surfaces on its card: how much is gone, when it runs out first,
+then when it resets by the clock and counting down (a narrow card shortens the
+reset, never the run-out), and its own OVER / WAY OVER verdict when its ratio
+earns it, otherwise RUNNING DRY or SPENT. Calm, it stays out of the way.
+
+**Stop-clock & offload autopilot.** When no sub is over pace or hot on a 5-hour
+window, the strip chip surfaces an actionable daily stop-clock (`STOP 4:40P`)
+whenever current burn rate will exhaust today's share within 12 hours. When
+every cloud subscription is resting or spent and a shared Ollama box is online,
+idle, and has a model warm, the strip offers `USE HEX` and the cockpit banner
+names the warm model ready for offload.
 
 ![The same cards with 5-hour session windows turned on](docs/img/session-windows.png)
 

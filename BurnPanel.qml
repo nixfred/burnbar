@@ -952,7 +952,11 @@ Panel {
   readonly property string guideAside: {
     void panel.tick
     var g = guidance, parts = []
-    if (g.pick === "") return ""
+    if (g.pick === "") {
+      if (g.rest.length > 0 && panel.widget && panel.widget.hexOffload && panel.widget.hexOffload.ready)
+        return "hex idle  ·  " + panel.prettyModel(panel.widget.hexOffload.model) + " warm"
+      return ""
+    }
     if (g.next !== "") parts.push("then " + widget.subName(g.next))
     for (var i = 0; i < g.rest.length; i++)
       parts.push(widget.subName(g.rest[i].id) + " back " + Qt.formatDateTime(new Date(g.rest[i].comeBackAt), "ddd h:mm AP"))
@@ -1895,15 +1899,18 @@ Panel {
       // the regular rows below already list it, so this one stands down.
       Rectangle {
         id: shortWindow
-        readonly property var heat: card.agent === "claude" ? panel.widget.claudeSessionHeat : null
-        readonly property var row: heat && heat.hot ? panel.widget.sessionLimit("claude") : null
+        readonly property var heat: {
+          void (panel.svc ? panel.svc.limitsTick : 0)
+          return card.agent !== "hex" && panel.widget ? panel.widget.sessionHeatFor(card.agent, Date.now()) : null
+        }
+        readonly property var row: heat && heat.hot ? panel.widget.sessionLimit(card.agent) : null
         readonly property var v: {
           var pv = panel.paceVerdict(row, row === null)
           if (row === null || pv.word === "OVER" || pv.word === "WAY OVER") return pv
           return { word: heat.spent ? "SPENT" : "RUNNING DRY", color: Commons.Color.urgent }
         }
         readonly property color tone: heat && (heat.spent || heat.used >= 0.9) ? Commons.Color.urgent : Qt.lighter(Commons.Color.urgent, 1.35)
-        visible: row !== null && !panel.showSessionWindows
+        visible: row !== null && !panel.showSessionWindows && !panel.isSessionWindow(card.primary ? card.primary.label : "")
         Layout.fillWidth: true
         implicitHeight: Style.space(panel.cardsWrapped ? 24 : panel.tight(32, 30, 28))
         radius: Style.space(6)
@@ -2240,6 +2247,7 @@ Panel {
             MiniStat {
               label: panel.hasHexGpu ? "1M AVG %" : "SWAPS"
               value: panel.hasHexGpu ? Number(panel.svc.hexGpu.avgBusyPct || 0) : Number(panel.sv("hex", "Swaps", 0))
+              tone: !panel.hasHexGpu && panel.widget && panel.widget.hexThrash && panel.widget.hexThrash.thrashing ? Commons.Color.urgent : panel.foreground
             }
             MiniStat {
               label: panel.hasHexGpu ? "PEAK GB" : "BUSY %"
@@ -2249,6 +2257,7 @@ Panel {
               visible: panel.hasHexGpu
               label: "SWAPS"
               value: Number(panel.sv("hex", "Swaps", 0))
+              tone: panel.widget && panel.widget.hexThrash && panel.widget.hexThrash.thrashing ? Commons.Color.urgent : panel.foreground
             }
           }
           BurnBars { agent: "hex"; series: "hexGb"; seriesPeak: Number(panel.sv("hex", "PeakGb", 0)); visible: card.agent === "hex" }
@@ -2447,11 +2456,19 @@ Panel {
       Caption {
         visible: card.active || (card.agent === "hex" && panel.hexState() === "")
         Layout.fillWidth: true
+        color: card.agent === "hex" && panel.hexState() === "" && panel.widget && panel.widget.hexThrash && panel.widget.hexThrash.thrashing
+          ? Commons.Color.urgent : panel.dim
         text: {
           void panel.tick
           if (card.agent === "hex") {
             if (panel.hexState() !== "")
               return panel.sv("hex", "Turns", 0) + " requests from this machine  ·  active " + panel.agoText(panel.sv("hex", "LastAt", 0))
+            var thr = panel.widget ? panel.widget.hexThrash : null
+            if (thr && thr.thrashing) {
+              var lead = card.hexAll && panel.svc.hexAll.inflight > 0 ? panel.svc.hexAll.inflight + " in flight  ·  " : ""
+              return lead + "⚠ " + thr.swaps + " swaps  ·  "
+                + (thr.anchorId !== "" ? panel.prettyModel(thr.anchorId) + " warm " + panel.warmSpan(thr.anchorMs) + " (new model evicts it)" : "frequent model evictions")
+            }
             return (card.hexAll ? (panel.svc.hexAll.inflight > 0 ? panel.svc.hexAll.inflight + " in flight  ·  " : "idle  ·  ")
                     + "last request " + panel.agoText(panel.svc.hexAll.lastAt) + "  ·  " : "")
                 + (panel.svc.hexLastSwapAt > 0 ? "last model swap " + panel.agoText(panel.svc.hexLastSwapAt) : "no model swap in this window")

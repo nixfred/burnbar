@@ -207,3 +207,25 @@ test('the card row counts down from the present, and a calm window has none', ()
   assert.equal(ctx.sessionRowWords(h, NOW + 25 * MIN, clock)[1], 'out T+40m  ·  resets in 1:50:00');
   assert.equal(ctx.sessionRowWords(ctx.sessionHeat(session(0.20, 0.50), week(0.40, 0.50), NOW), NOW, clock).length, 0);
 });
+
+test('multi-plan session heat ranks hottest provider and names non-Claude providers cleanly', () => {
+  vm.runInContext(extract('pickWorstSessionHeat'), ctx);
+  const codexDry = Object.assign(ctx.sessionHeat(session(0.50, 0.55, { dryAt: NOW + 35 * MIN }), week(0.20, 0.50), NOW), { agent: 'codex' });
+  const kimiDry = Object.assign(ctx.sessionHeat(session(0.60, 0.20, { dryAt: NOW + 90 * MIN }), week(0.20, 0.50), NOW), { agent: 'kimi' });
+  const agySpent = Object.assign(ctx.sessionHeat(session(1.0, 0.50), null, NOW), { agent: 'agy' });
+
+  // stage 2 (dry + over pace) beats stage 1 (dry on pace)
+  assert.equal(ctx.pickWorstSessionHeat([codexDry, kimiDry]).agent, 'kimi');
+  // stage 4 (spent) beats stage 2
+  assert.equal(ctx.pickWorstSessionHeat([codexDry, kimiDry, agySpent]).agent, 'agy');
+  // tie on stage picks earliest dryAt
+  const codexEarlier = Object.assign(ctx.sessionHeat(session(0.65, 0.20, { dryAt: NOW + 25 * MIN }), week(0.20, 0.50), NOW), { agent: 'codex' });
+  assert.equal(ctx.pickWorstSessionHeat([kimiDry, codexEarlier]).agent, 'codex');
+
+  // sessionChipWords names the provider cleanly when passed
+  const cw = ctx.sessionChipWords(codexDry, NOW, 'CODEX');
+  assert.equal(cw.text, 'CODEX 5-HOUR  OUT IN 35M');
+  assert.equal(cw.short, '5H OUT 35M');
+  const aw = ctx.sessionChipWords(agySpent, NOW, 'AGY');
+  assert.equal(aw.text, 'AGY 5-HOUR  SPENT, BACK 3H');
+});

@@ -537,3 +537,10 @@ test("listWatchdog escalates to listKillTimer SIGKILL after 3s like actionWatchd
   const listProc = extractBlock(qml, "id: listProc");
   assert.match(listProc, /onExited:\s*\{[\s\S]*listKillTimer\.stop\(\)/);
 });
+
+test("Multi-plan shortWindow, HEX swap-thrash guard, and offload guideAside wiring in BurnPanel.qml", () => {
+  assert.match(qml, /panel\.widget\.sessionHeatFor\(card\.agent,\s*Date\.now\(\)\)/);
+  assert.match(qml, /!panel\.isSessionWindow\(card\.primary \? card\.primary\.label : ""\)/);
+  assert.match(qml, /panel\.widget\.hexOffload\.ready[\s\S]*hex idle/);
+  assert.match(qml, /panel\.widget\.hexThrash[\s\S]*new model evicts it/);
+});

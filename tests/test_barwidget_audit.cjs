@@ -239,7 +239,7 @@ test('BAR-3 & BAR-12: codex/grok mirroring, energy, and laneBurn agree for every
     root.cloudAgents = (root.showClaude ? 1 : 0) + (root.showCodex ? 1 : 0) + (root.showGrok ? 1 : 0)
       + (root.showKimi ? 1 : 0) + (root.showZcode ? 1 : 0) + (root.showAgy ? 1 : 0);
     root.codexMirrored = root.showClaude && root.showCodex;
-    root.grokAsRight = root.showGrok && root.showClaude && !root.showCodex;
+    root.grokAsRight = false;
     const ctx = { root, svc: root.svc };
     vm.createContext(ctx);
     for (const fn of ['norm', 'claudeLevel', 'codexLevel', 'grokLevel', 'kimiLevel', 'zcodeLevel', 'agyLevel', 'localLevel', 'burnNow', 'laneBurn']) {
@@ -275,11 +275,11 @@ test('BAR-3 & BAR-12: codex/grok mirroring, energy, and laneBurn agree for every
   assert.equal(pair.energy, 1);
   assert.equal(pair.ctx.laneBurn('codex', NOW + 1800e3), 1);
 
-  // Claude + Grok without Codex (grokAsRight): Grok IS mirrored (newest at 0).
+  // Claude + Grok without Codex: Grok sits left of Claude (not mirrored), newest at cellCount - 1 = 3.
   const clGrok = evalState({ showClaude: true, showGrok: true });
-  assert.equal(clGrok.root.grokAsRight, true);
-  assert.equal(clGrok.ctx.grokLevel(0), 1);
-  assert.ok(clGrok.ctx.grokLevel(3) < 0.2);
+  assert.equal(clGrok.root.grokAsRight, false);
+  assert.equal(clGrok.ctx.grokLevel(3), 1);
+  assert.ok(clGrok.ctx.grokLevel(0) < 0.2);
   assert.equal(clGrok.energy, 1);
   assert.equal(clGrok.ctx.laneBurn('grok', NOW + 1800e3), 1);
 
@@ -537,12 +537,15 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
   // Negative width clamps localWidth to 0 (BAR-11).
   assert.equal(evalGraph(0, -10, true, false).localWidth, 0);
 
-  // BAR-15: every subset tiles [0, 300], hidden zones are 0, grokAsRight gets dividerWidth/2.
-  const grokRight = evalGraph((1 << 0) | (1 << 2), 300, true, true); // Claude + Grok + Local
-  assert.equal(grokRight.codexZoneWidth, 0);
-  assert.equal(grokRight.kimiZoneWidth, 0);
-  assert.equal(grokRight.grokZoneWidth,
-    grokRight.dividerWidth / 2 + grokRight.grokLaneWidth + grokRight.grokGaugeSpace + grokRight.ruleWidth / 2);
+  // BAR-15: every subset tiles [0, 300], hidden zones are 0, Grok sits left of Claude.
+  const grokLeft = evalGraph((1 << 0) | (1 << 2), 300, true, true); // Grok + Claude + Local
+  assert.equal(grokLeft.codexZoneWidth, 0);
+  assert.equal(grokLeft.kimiZoneWidth, 0);
+  assert.equal(grokLeft.grokZoneStart, 0);
+  assert.equal(grokLeft.grokZoneWidth, grokLeft.grokGaugeSpace + grokLeft.grokLaneWidth);
+  assert.equal(grokLeft.claudeZoneStart, grokLeft.grokZoneWidth);
+  assert.equal(grokLeft.claudeZoneWidth,
+    grokLeft.claudeGaugeSpace + grokLeft.claudeLaneWidth + grokLeft.ruleWidth / 2);
 
   for (let mask = 0; mask < (1 << agents.length); mask++) {
     for (const local of [false, true]) {
@@ -550,9 +553,9 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
         const c = evalGraph(mask, 300, local, gauges);
         const zones = [
           ['agy', c.root.showAgy, c.agyZoneStart, c.agyZoneWidth],
+          ['grok', c.root.showGrok, c.grokZoneStart, c.grokZoneWidth],
           ['claude', c.root.showClaude, c.claudeZoneStart, c.claudeZoneWidth],
           ['codex', c.root.showCodex, c.codexZoneStart, c.codexZoneWidth],
-          ['grok', c.root.showGrok, c.grokZoneStart, c.grokZoneWidth],
           ['kimi', c.root.showKimi, c.kimiZoneStart, c.kimiZoneWidth],
           ['zcode', c.root.showZcode, c.zcodeZoneStart, c.zcodeZoneWidth],
           ['local', local, c.localZoneStart, c.localZoneWidth],

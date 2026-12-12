@@ -517,3 +517,23 @@ test("HISTORY WINDOW uses 5h (300m) instead of 6h (360m) to match 5-hour provide
   assert.equal(wmSchema.defaultValue, 300);
   assert.match(svcQml, /boundedInt\("windowMinutes",\s*300,\s*30,\s*1440\)/);
 });
+
+test("Grok sits left of Claude in BurnPanel cards, SETUP viewOptions, and BarWidget strip", () => {
+  const barQml = fs.readFileSync(path.join(repo, "BarWidget.qml"), "utf8");
+  assert.match(qml, /model:\s*\["agy",\s*"grok",\s*"claude",\s*"codex",\s*"kimi",\s*"zcode",\s*"hex"\]/);
+  const viewFn = extractFunction(qml, "viewOptions");
+  assert.ok(viewFn.indexOf('id: "grok"') > 0 && viewFn.indexOf('id: "claude"') > 0);
+  assert.ok(viewFn.indexOf('id: "grok"') < viewFn.indexOf('id: "claude"'), "Grok must appear before Claude in SETUP");
+  assert.ok(barQml.indexOf("grokZoneStart: agyZoneStart + agyZoneWidth") > 0);
+  assert.ok(barQml.indexOf("claudeZoneStart: grokZoneStart + grokZoneWidth") > 0);
+});
+
+test("listWatchdog escalates to listKillTimer SIGKILL after 3s like actionWatchdog", () => {
+  const listWd = extractBlock(qml, "id: listWatchdog");
+  assert.match(listWd, /listKillTimer\.restart\(\)/);
+  const listKill = extractBlock(qml, "id: listKillTimer");
+  assert.match(listKill, /interval:\s*3000/);
+  assert.match(listKill, /listProc\.signal\(9\)/);
+  const listProc = extractBlock(qml, "id: listProc");
+  assert.match(listProc, /onExited:\s*\{[\s\S]*listKillTimer\.stop\(\)/);
+});

@@ -862,3 +862,11 @@ test('SVC-12: apply() validates kimi/zcode/local/hex/hexGb bucket fields and *La
     }
   }
 });
+
+test('discoverPending queues re-discovery on in-flight settings changes and discards stale results', () => {
+  assert.match(serviceSrc, /property bool discoverPending:\s*false/);
+  const discFn = extractFollowingBlock(serviceSrc, 'function discoverGpu()');
+  assert.match(discFn, /if\s*\(\s*gpuDiscover\.running\s*\)\s*\{\s*root\.discoverPending = true;?\s*return\s*\}/);
+  const discBlock = extractEnclosingBlock(serviceSrc, 'id: gpuDiscover');
+  assert.match(discBlock, /if\s*\(\s*root\.discoverPending\s*\)\s*\{[\s\S]{0,120}root\.discoverPending = false[\s\S]{0,120}root\.discoverGpu\(\)/);
+});

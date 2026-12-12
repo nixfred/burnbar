@@ -1082,8 +1082,11 @@ Item {
     localWatchdog.restart()
   }
 
+  property bool discoverPending: false
+
   function discoverGpu() {
     if (!root.localEnabled) {
+      root.discoverPending = false
       root.hasComputeGpu = false
       root.hasComputeGpuChecked = true
       root.computeGpuReason = root.sameBoxAsHex ? "tracked by hex card" : "local lane disabled"
@@ -1091,7 +1094,11 @@ Item {
       root.localReady = true
       return
     }
-    if (gpuDiscover.running) return
+    if (gpuDiscover.running) {
+      root.discoverPending = true
+      return
+    }
+    root.discoverPending = false
     gpuDiscover.launched = false
     gpuDiscover.timedOut = false
     gpuDiscover.exited = false
@@ -1155,6 +1162,11 @@ Item {
       if (settled || !exited) return
       if (!timedOut && exitCode === 0 && !streamDone) return
       settled = true
+      if (root.discoverPending) {
+        root.discoverPending = false
+        if (root.localEnabled) root.discoverGpu()
+        return
+      }
       if (!root.localEnabled) return
       if (timedOut) {
         root.hasComputeGpu = false
@@ -1177,6 +1189,11 @@ Item {
       if (running || launched) return
       gpuDiscoverWatchdog.stop()
       gpuDiscoverKillTimer.stop()
+      if (root.discoverPending) {
+        root.discoverPending = false
+        if (root.localEnabled) root.discoverGpu()
+        return
+      }
       if (!root.localEnabled) return
       if (!settled) {
         settled = true
@@ -1188,7 +1205,13 @@ Item {
     onExited: function(code) {
       gpuDiscoverWatchdog.stop()
       gpuDiscoverKillTimer.stop()
-      if (!root.localEnabled) { settled = true; return }
+      if (!root.localEnabled) { settled = true; root.discoverPending = false; return }
+      if (root.discoverPending) {
+        settled = true
+        root.discoverPending = false
+        root.discoverGpu()
+        return
+      }
       exited = true
       exitCode = code
       finishRun()

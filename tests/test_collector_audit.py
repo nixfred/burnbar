@@ -1133,6 +1133,48 @@ class TestHexGpuTelemetry(unittest.TestCase):
         self.assertEqual(sample_rec["gb"], 27.4)
         self.assertEqual(sample_rec["gpuPct"], 72)
 
+    def test_hex_probe_keeps_meter_usage_when_api_ps_returns_500(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/api/ps"):
+                    self.send_response(500)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.path.startswith("/_meter/usage"):
+                    raw = json.dumps({
+                        "v": 1,
+                        "total": {"requests": 42, "errors": 0, "prompt": 10000, "output": 2000},
+                        "gpu": {"busyPct": 55, "avgBusyPct": 40, "vramUsedGb": 14.2},
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        url = "http://127.0.0.1:%d" % server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+
+        _home, _state, env = make_env(self.root)
+        run = subprocess.run(
+            [sys.executable, str(COLLECT), "--no-local", "--hex-url", url, "--print"],
+            env=env, check=True, capture_output=True, text=True, timeout=20,
+        )
+        hx = json.loads(run.stdout)["hex"]
+        self.assertFalse(hx["box"]["online"])
+        self.assertIn("500", hx["box"]["error"])
+        self.assertEqual(hx["all"]["requests"], 42)
+        self.assertEqual(hx["all"]["gpu"]["busyPct"], 55)
+
 
 if __name__ == "__main__":
     unittest.main()

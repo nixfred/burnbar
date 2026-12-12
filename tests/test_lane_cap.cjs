@@ -61,3 +61,17 @@ test('the cap is actually wired into sizing, not just defined', () => {
   assert.match(widget, /readonly property int stretchMaxWidth:/);
   assert.match(widget, /readonly property int stretchMinWidth:/);
 });
+
+test('pixelsPerInch converts physical DPI to Qt logical pixels using devicePixelRatio', () => {
+  const dpiCtx = { QsWindow: { window: { screen: { physicalPixelDensity: 188.7 / 25.4, devicePixelRatio: 1.6 } } } };
+  vm.createContext(dpiCtx);
+  vm.runInContext(extract('pixelsPerInch'), dpiCtx);
+  assert.ok(Math.abs(dpiCtx.pixelsPerInch() - (188.7 / 1.6)) < 0.01);
+
+  dpiCtx.QsWindow.window.screen = { physicalPixelDensity: 163 / 25.4, devicePixelRatio: 2 };
+  assert.ok(Math.abs(dpiCtx.pixelsPerInch() - 81.5) < 0.01);
+
+  // Bogus EDID falls back to 96 logical px/in regardless of devicePixelRatio.
+  dpiCtx.QsWindow.window.screen = { physicalPixelDensity: 0, devicePixelRatio: 2 };
+  assert.equal(dpiCtx.pixelsPerInch(), 96);
+});

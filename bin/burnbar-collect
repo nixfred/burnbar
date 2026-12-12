@@ -2833,11 +2833,23 @@ def hex_probe():
         prev = {}
     online, error, loaded = fetch_hex_ps(HEX_URL)
     hex_probe_fresh = True
-    inv = prev.get("inv") if isinstance(prev.get("inv"), dict) and prev.get("url") == HEX_URL else {}
+    prev_same_url = isinstance(prev, dict) and prev.get("url") == HEX_URL
+    prev_usage = prev.get("usage") if prev_same_url and isinstance(prev.get("usage"), dict) else {}
+    prev_at = prev.get("at") if prev_same_url and isinstance(prev.get("at"), int) and not isinstance(prev.get("at"), bool) else 0
+    inv = prev.get("inv") if prev_same_url and isinstance(prev.get("inv"), dict) else {}
     if online and not (isinstance(inv.get("at"), int) and not isinstance(inv.get("at"), bool)
                        and 0 <= now_ms - inv["at"] < HEX_INV_TTL_MS):
         inv = fetch_hex_inventory(HEX_URL)
-    usage = fetch_hex_usage(HEX_URL) if online else {}
+    # /_meter/usage is served by the proxy independently of Ollama's /api/ps.
+    # If /api/ps blips (e.g. HTTP 5xx or timeout while a model loads) on a box
+    # whose proxy answered HTTP or previously served usage, still query the
+    # meter so all-client totals and GPU vitals survive a transient /api/ps hiccup.
+    if online or prev_usage or str(error).startswith("HTTP "):
+        usage = fetch_hex_usage(HEX_URL)
+    else:
+        usage = {}
+    if not online and not usage and prev_usage and 0 <= now_ms - prev_at < 5 * 60_000:
+        usage = prev_usage
     if online:
         ollama_gb = sum(m["vramGb"] for m in loaded)
         gpu_info = usage.get("gpu") if isinstance(usage.get("gpu"), dict) else {}

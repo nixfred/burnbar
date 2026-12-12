@@ -85,7 +85,9 @@ BarWidget {
   readonly property int cloudAgents: (showClaude ? 1 : 0) + (showCodex ? 1 : 0) + (showGrok ? 1 : 0) + (showKimi ? 1 : 0) + (showZcode ? 1 : 0) + (showAgy ? 1 : 0)
   readonly property bool codexMirrored: showClaude && showCodex
   readonly property bool grokExtra: showGrok && showClaude && showCodex
-  readonly property bool grokAsRight: showGrok && showClaude && !showCodex
+  // Grok sits left of Claude (beside Antigravity), so it never takes the
+  // mirrored right side of the Claude/Codex "now" divider.
+  readonly property bool grokAsRight: false
   // Kimi Code has no transcript store of its own: it rides in Claude's, and the
   // model id is the only thing that separates them. The lane stays hidden until
   // a Kimi-model turn actually appears, so a machine that has never run it sees
@@ -246,18 +248,18 @@ BarWidget {
     return Style.spaceReal(96)
   }
 
-  // Device pixels per inch for the screen this instance is on. EDID lies: a
-  // monitor that reports no physical size at all lands at an absurd density, so
-  // anything outside 50..300 dpi is refused and the logical density is used.
+  // Logical (Qt item) pixels per physical inch for the screen this instance is
+  // on: physicalPixelDensity * 25.4 is physical pixels/inch, divided by
+  // devicePixelRatio so 1.0 in renders as one physical inch in Qt coordinates.
+  // EDID lies (0 or absurd values), so anything outside 50..300 physical DPI
+  // falls back to 96 logical pixels/inch.
   function pixelsPerInch() {
     var w = QsWindow.window
     var s = w && w.screen ? w.screen : null
-    var dpi = s && Number(s.physicalPixelDensity) > 0 ? Number(s.physicalPixelDensity) * 25.4 : 0
-    if (!(dpi >= 50 && dpi <= 300)) {
-      var r = s && Number(s.devicePixelRatio) > 0 ? Number(s.devicePixelRatio) : 1
-      dpi = 96 * r
-    }
-    return dpi
+    var dpr = s && Number(s.devicePixelRatio) > 0 ? Number(s.devicePixelRatio) : 1
+    var physDpi = s && Number(s.physicalPixelDensity) > 0 ? Number(s.physicalPixelDensity) * 25.4 : 0
+    if (physDpi >= 50 && physDpi <= 300) return physDpi / dpr
+    return 96
   }
 
   // The ceiling in device pixels: one allowance per visible lane. Infinity when
@@ -731,9 +733,9 @@ BarWidget {
   function knownLanes() {
     var out = []
     if (svc && svc.agyPresent) out.push("agy")
+    if (svc && svc.grokPresent) out.push("grok")
     if (svc && svc.claudePresent) out.push("claude")
     if (svc && svc.codexPresent) out.push("codex")
-    if (svc && svc.grokPresent) out.push("grok")
     if (svc && svc.kimiPresent) out.push("kimi")
     if (svc && svc.zcodePresent) out.push("zcode")
     if (svc && svc.localEnabled && svc.hasComputeGpu) out.push("local")
@@ -1249,7 +1251,7 @@ BarWidget {
     void (svc ? svc.limitsTick : 0)
     void root.buckets
     var now = Date.now(), rows = []
-    var subs = [["agy", showAgy], ["claude", showClaude], ["codex", showCodex], ["grok", showGrok], ["kimi", showKimi], ["zcode", showZcode]]
+    var subs = [["agy", showAgy], ["grok", showGrok], ["claude", showClaude], ["codex", showCodex], ["kimi", showKimi], ["zcode", showZcode]]
     for (var i = 0; i < subs.length; i++)
       if (subs[i][1]) rows.push({ id: subs[i][0], state: paceFlameState(liveFor(subs[i][0], now)), burn: laneBurn(subs[i][0], now) })
     return rows
@@ -2478,27 +2480,27 @@ BarWidget {
       // Half of the hard rule belongs to whichever visible cloud lane sits rightmost.
       readonly property string lastCloudZone: root.showZcode ? "zcode"
         : root.showKimi ? "kimi"
-        : root.showGrok ? "grok"
         : root.showCodex ? "codex"
         : root.showClaude ? "claude"
+        : root.showGrok ? "grok"
         : root.showAgy ? "agy"
         : ""
       readonly property real agyZoneStart: 0
       readonly property real agyZoneWidth: root.showAgy
         ? agyGaugeSpace + agyLaneWidth + agySepSpace + (lastCloudZone === "agy" ? ruleWidth / 2 : 0) : 0
-      readonly property real claudeZoneStart: agyZoneStart + agyZoneWidth
+      readonly property real grokZoneStart: agyZoneStart + agyZoneWidth
+      readonly property real grokZoneWidth: root.showGrok
+        ? grokGaugeSpace + grokLaneWidth + grokSepSpace
+          + (lastCloudZone === "grok" ? ruleWidth / 2 : 0) : 0
+      readonly property real claudeZoneStart: grokZoneStart + grokZoneWidth
       readonly property real claudeZoneWidth: root.showClaude
         ? claudeGaugeSpace + claudeLaneWidth + (showDivider ? dividerWidth / 2 : 0)
           + (lastCloudZone === "claude" ? ruleWidth / 2 : 0) : 0
       readonly property real codexZoneStart: claudeZoneStart + claudeZoneWidth
       readonly property real codexZoneWidth: root.showCodex
-        ? (showDivider && !root.grokAsRight ? dividerWidth / 2 : 0) + codexLaneWidth + codexGaugeSpace
+        ? (showDivider ? dividerWidth / 2 : 0) + codexLaneWidth + codexGaugeSpace
           + (lastCloudZone === "codex" ? ruleWidth / 2 : 0) : 0
-      readonly property real grokZoneStart: codexZoneStart + codexZoneWidth
-      readonly property real grokZoneWidth: root.showGrok
-        ? (root.grokAsRight ? dividerWidth / 2 : 0) + grokSepSpace + grokLaneWidth + grokGaugeSpace
-          + (lastCloudZone === "grok" ? ruleWidth / 2 : 0) : 0
-      readonly property real kimiZoneStart: grokZoneStart + grokZoneWidth
+      readonly property real kimiZoneStart: codexZoneStart + codexZoneWidth
       readonly property real kimiZoneWidth: root.showKimi
         ? kimiSepSpace + kimiLaneWidth + kimiGaugeSpace
           + (lastCloudZone === "kimi" ? ruleWidth / 2 : 0) : 0
@@ -2509,18 +2511,18 @@ BarWidget {
       readonly property real localZoneWidth: root.showLocal ? Math.max(0, width - localZoneStart) : 0
 
       function zoneAt(x) {
-        if (root.showAgy && x < claudeZoneStart) return root.zoneAgy
+        if (root.showAgy && x < grokZoneStart) return root.zoneAgy
+        if (root.showGrok && x < claudeZoneStart) return root.zoneGrok
         if (root.showClaude && x < codexZoneStart) return root.zoneClaude
-        if (root.showCodex && x < grokZoneStart) return root.zoneCodex
-        if (root.showGrok && x < kimiZoneStart) return root.zoneGrok
+        if (root.showCodex && x < kimiZoneStart) return root.zoneCodex
         if (root.showKimi && x < zcodeZoneStart) return root.zoneKimi
         if (root.showZcode && (!root.showLocal || x < localZoneStart)) return root.zoneZcode
         if (root.showLocal) return root.zoneLocal
         if (root.showZcode) return root.zoneZcode
         if (root.showKimi) return root.zoneKimi
-        if (root.showGrok) return root.zoneGrok
         if (root.showCodex) return root.zoneCodex
         if (root.showClaude) return root.zoneClaude
+        if (root.showGrok) return root.zoneGrok
         return root.showAgy ? root.zoneAgy : root.zoneNone
       }
 
@@ -2531,9 +2533,9 @@ BarWidget {
       Repeater {
         model: [
           { zone: root.zoneAgy, from: graph.agyZoneStart, span: graph.agyZoneWidth, on: root.showAgy },
+          { zone: root.zoneGrok, from: graph.grokZoneStart, span: graph.grokZoneWidth, on: root.showGrok },
           { zone: root.zoneClaude, from: graph.claudeZoneStart, span: graph.claudeZoneWidth, on: root.showClaude },
           { zone: root.zoneCodex, from: graph.codexZoneStart, span: graph.codexZoneWidth, on: root.showCodex },
-          { zone: root.zoneGrok, from: graph.grokZoneStart, span: graph.grokZoneWidth, on: root.showGrok },
           { zone: root.zoneKimi, from: graph.kimiZoneStart, span: graph.kimiZoneWidth, on: root.showKimi },
           { zone: root.zoneZcode, from: graph.zcodeZoneStart, span: graph.zcodeZoneWidth, on: root.showZcode },
           { zone: root.zoneLocal, from: graph.localZoneStart, span: graph.localZoneWidth, on: root.showLocal }
@@ -2613,13 +2615,74 @@ BarWidget {
         anchors.verticalCenter: parent.verticalCenter
       }
 
+      // Grok quota gauge and lane, left of Claude.
+      QuotaGauge {
+        id: grokGauge
+        visible: root.showGauges && root.showGrok
+        width: visible ? graph.gaugeWidth : 0
+        height: parent.height
+        anchors.left: agySeparator.right
+        anchors.verticalCenter: parent.verticalCenter
+        percent: root.svc ? Math.min(1, root.svc.grokWeekly) : -1
+        ratio: root.svc && root.svc.grokWeeklyPace ? Number(root.svc.grokWeeklyPace.ratio) : -1
+        elapsed: root.svc && root.svc.grokWeeklyPace ? Number(root.svc.grokWeeklyPace.elapsed) : -1
+        accent: root.grokHot
+      }
+
+      ThermalLane {
+        id: grokLane
+        visible: root.showGrok
+        width: graph.grokLaneWidth
+        height: parent.height
+        anchors.left: grokGauge.right
+        anchors.leftMargin: grokGauge.visible ? graph.gaugeGap : 0
+        anchors.verticalCenter: parent.verticalCenter
+        count: root.cellCount
+        cold: root.grokCold; warm: root.grokWarm; hot: root.grokHot
+        newestLast: true
+        flash: root.grokFlash
+        phaseSign: 1
+        levelAt: function(i) { return root.grokLevel(i) }
+      }
+
+      Rectangle {
+        id: grokWave
+        visible: root.visible && root.showGrok && root.grokFlash > 0.01
+        width: Style.spaceReal(3)
+        height: graph.height
+        radius: width / 2
+        color: root.grokHot
+        border.width: 0
+        anchors.verticalCenter: parent.verticalCenter
+        x: grokLane.x + grokLane.width * (grokLane.newestLast ? (1 - root.grokWave) : root.grokWave) - width / 2
+        opacity: root.grokFlash * 0.55
+      }
+
+      // Soft sep after Grok so the mirrored Claude/Codex instrument stays whole.
+      Item {
+        id: grokSeparator
+        visible: root.grokExtra
+        width: root.grokExtra ? graph.grokSep : 0
+        height: parent.height
+        anchors.left: grokLane.right
+        anchors.verticalCenter: parent.verticalCenter
+        Rectangle {
+          anchors.centerIn: parent
+          width: 1
+          height: parent.height * 0.7
+          color: root.grokHot
+          border.width: 0
+          opacity: 0.28
+        }
+      }
+
       // Claude weekly fuel gauge.
       QuotaGauge {
         id: claudeGauge
         visible: root.showGauges && root.showClaude
         width: visible ? graph.gaugeWidth : 0
         height: parent.height
-        anchors.left: agySeparator.right
+        anchors.left: grokSeparator.right
         anchors.verticalCenter: parent.verticalCenter
         percent: root.svc ? Math.min(1, root.svc.claudeWeekly) : -1
         ratio: root.svc && root.svc.claudeWeeklyPace ? Number(root.svc.claudeWeeklyPace.ratio) : -1
@@ -2775,45 +2838,12 @@ BarWidget {
         accent: root.codexHot
       }
 
-      // Soft sep before Grok so the mirrored Claude/Codex instrument stays whole.
-      Item {
-        id: grokSeparator
-        visible: root.grokExtra
-        width: root.grokExtra ? graph.grokSep : 0
-        height: parent.height
-        anchors.left: codexGauge.right
-        anchors.verticalCenter: parent.verticalCenter
-        Rectangle {
-          anchors.centerIn: parent
-          width: 1
-          height: parent.height * 0.7
-          color: root.grokHot
-          border.width: 0
-          opacity: 0.28
-        }
-      }
-
-      ThermalLane {
-        id: grokLane
-        visible: root.showGrok
-        width: graph.grokLaneWidth
-        height: parent.height
-        anchors.left: grokSeparator.right
-        anchors.verticalCenter: parent.verticalCenter
-        count: root.cellCount
-        cold: root.grokCold; warm: root.grokWarm; hot: root.grokHot
-        newestLast: !root.grokAsRight
-        flash: root.grokFlash
-        phaseSign: root.grokAsRight ? -1 : 1
-        levelAt: function(i) { return root.grokLevel(i) }
-      }
-
       Item {
         id: kimiSeparator
         visible: root.kimiExtra
         width: root.kimiExtra ? graph.grokSep : 0
         height: parent.height
-        anchors.left: root.showGauges && root.showGrok ? grokGauge.right : grokLane.right
+        anchors.left: codexGauge.right
         anchors.verticalCenter: parent.verticalCenter
       }
 
@@ -2853,8 +2883,7 @@ BarWidget {
         visible: root.zcodeExtra
         width: root.zcodeExtra ? graph.grokSep : 0
         height: parent.height
-        anchors.left: root.showKimi ? (root.showGauges ? kimiGauge.right : kimiLane.right)
-          : (root.showGauges ? grokGauge.right : grokLane.right)
+        anchors.left: kimiGauge.right
         anchors.verticalCenter: parent.verticalCenter
       }
 
@@ -2873,33 +2902,6 @@ BarWidget {
         levelAt: function(i) { return root.zcodeLevel(i) }
       }
 
-      Rectangle {
-        id: grokWave
-        visible: root.visible && root.showGrok && root.grokFlash > 0.01
-        width: Style.spaceReal(3)
-        height: graph.height
-        radius: width / 2
-        color: root.grokHot
-        border.width: 0
-        anchors.verticalCenter: parent.verticalCenter
-        x: grokLane.x + grokLane.width * (grokLane.newestLast ? (1 - root.grokWave) : root.grokWave) - width / 2
-        opacity: root.grokFlash * 0.55
-      }
-
-      QuotaGauge {
-        id: grokGauge
-        visible: root.showGauges && root.showGrok
-        width: visible ? graph.gaugeWidth : 0
-        height: parent.height
-        anchors.left: grokLane.right
-        anchors.leftMargin: visible ? graph.gaugeGap : 0
-        anchors.verticalCenter: parent.verticalCenter
-        percent: root.svc ? Math.min(1, root.svc.grokWeekly) : -1
-        ratio: root.svc && root.svc.grokWeeklyPace ? Number(root.svc.grokWeeklyPace.ratio) : -1
-        elapsed: root.svc && root.svc.grokWeeklyPace ? Number(root.svc.grokWeeklyPace.elapsed) : -1
-        accent: root.grokHot
-      }
-
       // ── the hard rule ───────────────────────────────────────────────────────
       // Everything left of this line is metered cloud spend in tokens per
       // bucket. Everything right of it is free local compute in percent per
@@ -2910,13 +2912,10 @@ BarWidget {
         visible: root.showLocal && root.cloudAgents > 0
         width: graph.ruleWidth
         height: parent.height
-        // After the LAST cloud lane. Kimi is laid out after Grok and Zcode
-        // after Kimi, so anchoring here to Grok alone painted the local lane
-        // over Kimi's cells whenever both were on, while the tooltip still
-        // named Kimi.
-        anchors.left: root.showZcode ? zcodeLane.right
-          : root.showKimi ? (root.showGauges ? kimiGauge.right : kimiLane.right)
-          : (root.showGauges ? grokGauge.right : grokLane.right)
+        // After the LAST cloud lane: every hidden item before zcodeLane
+        // collapses to width 0 and leftMargin 0, so zcodeLane.right is always
+        // the exact right edge of the last visible cloud lane.
+        anchors.left: zcodeLane.right
         anchors.verticalCenter: parent.verticalCenter
 
         Rectangle {

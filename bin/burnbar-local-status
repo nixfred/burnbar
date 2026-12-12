@@ -47,12 +47,7 @@ COMPUTE_GPU_VENDORS = {
     "0x1002": "AMD",
 }
 
-# Runs on the Ollama box. Prints "key value…" lines; every read is a sysfs
-# or /proc file, so a missing one costs a blank line, never a hang. The
-# 200 ms sleep is the CPU sample window. Uses POSIX read builtins rather than
-# forking cat for every /proc PID.
-TELEMETRY_SNIPPET = r'''
-G=/sys/devices/platform/bus@0/17000000.gpu
+REMOTE_CPU_SNIPPET = r'''
 ticks() {
   t=0
   for p in /proc/[0-9]*; do
@@ -79,6 +74,48 @@ total() {
 }
 t1=$(ticks); c1=$(total); sleep 0.2; t2=$(ticks); c2=$(total)
 echo "cpu_ticks $((t2-t1)) $((c2-c1))"
+'''
+
+REMOTE_NVIDIA_SNIPPET = REMOTE_CPU_SNIPPET + r'''
+if command -v nvidia-smi >/dev/null 2>&1; then
+  line=$(nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.max.sm,fan.speed --format=csv,noheader,nounits 2>/dev/null | head -n 1)
+  [ -n "$line" ] && echo "nvidia_csv $line"
+fi
+'''
+
+REMOTE_AMD_SNIPPET = REMOTE_CPU_SNIPPET + r'''
+for card in /sys/class/drm/card[0-9]*; do
+  base=${card##*/}
+  case "$base" in card*[!0-9]*) continue ;; esac
+  dev="$card/device"
+  ven=""; { IFS= read -r ven < "$dev/vendor"; } 2>/dev/null || true
+  [ "$ven" = "0x1002" ] || [ "$ven" = "0X1002" ] || continue
+  gb=""; { IFS= read -r gb < "$dev/gpu_busy_percent"; } 2>/dev/null || true
+  [ -n "$gb" ] || continue
+  echo "amd_gpu $gb"
+  for h in "$dev"/hwmon/hwmon*; do
+    hn=""; { IFS= read -r hn < "$h/name"; } 2>/dev/null || true
+    [ "$hn" = "amdgpu" ] || continue
+    tv=""; { IFS= read -r tv < "$h/temp1_input"; } 2>/dev/null || true
+    [ -n "$tv" ] && echo "amd_temp $tv"
+    fv=""; { IFS= read -r fv < "$h/freq1_input"; } 2>/dev/null || true
+    [ -n "$fv" ] && echo "amd_freq $fv"
+    pv=""; { IFS= read -r pv < "$h/power1_average"; } 2>/dev/null || true
+    [ -z "$pv" ] && { IFS= read -r pv < "$h/power1_input"; } 2>/dev/null || true
+    [ -n "$pv" ] && echo "amd_power $pv"
+    pc=""; { IFS= read -r pc < "$h/power1_cap"; } 2>/dev/null || true
+    [ -n "$pc" ] && echo "amd_cap $pc"
+    break
+  done
+  break
+done
+'''
+
+# Runs on the Ollama box. Prints "key value…" lines; every read is a sysfs
+# or /proc file, so a missing one costs a blank line, never a hang. The
+# 200 ms sleep is the CPU sample window. Uses POSIX read builtins rather than
+# forking cat for every /proc PID.
+TELEMETRY_SNIPPET = "G=/sys/devices/platform/bus@0/17000000.gpu\n" + REMOTE_CPU_SNIPPET + r'''
 gl=""; { IFS= read -r gl < "$G/load"; } 2>/dev/null || true
 echo "gpu_load $gl"
 gf=""; gm=""
@@ -542,28 +579,8 @@ def local_ollama_cpu() -> float:
     return round(min(100.0, mine / everyone * 100.0), 1) if everyone > 0 else 0.0
 
 
-def nvidia_telemetry() -> tuple[dict, str]:
-    """nvidia-smi on this machine. [N/A] fields (typical on a Jetson) are 0."""
-    if not shutil.which("nvidia-smi"):
-        return {}, "nvidia-smi not found"
-    query = ("name,utilization.gpu,memory.used,memory.total,temperature.gpu,"
-             "power.draw,power.limit,clocks.sm,clocks.max.sm,fan.speed")
-    command = ["nvidia-smi", "--query-gpu=" + query, "--format=csv,noheader,nounits"]
-    try:
-        run = subprocess.run(command, capture_output=True, text=True, timeout=4)
-    except (OSError, subprocess.SubprocessError) as error:
-        return {}, bounded_text(error, MAX_ERROR_LENGTH)
-    if run.returncode != 0:
-        reason = (run.stderr.strip().splitlines() or ["nvidia-smi exited %d" % run.returncode])[-1]
-        return {}, bounded_text(reason, MAX_ERROR_LENGTH)
-    line = ""
-    for raw in run.stdout.splitlines():
-        if raw.strip():
-            line = raw
-            break
-    if not line:
-        return {}, "nvidia-smi listed no GPUs"
-    parts = [p.strip() for p in line.split(",")]
+def parse_nvidia_csv(line: str) -> tuple[dict, str]:
+    parts = [p.strip() for p in str(line or "").split(",")]
     if len(parts) < 10:
         return {}, "nvidia-smi output was short"
     def smi_num(text, scale=1.0):
@@ -585,8 +602,35 @@ def nvidia_telemetry() -> tuple[dict, str]:
         "clockMhz": round(smi_num(parts[7])),
         "clockMaxMhz": round(smi_num(parts[8])),
         "fanPct": round(min(100.0, smi_num(parts[9]))),
-        "cpu": local_ollama_cpu(),
     }
+    return fields, ""
+
+
+def nvidia_telemetry() -> tuple[dict, str]:
+    """nvidia-smi on this machine. [N/A] fields (typical on a Jetson) are 0."""
+    if not shutil.which("nvidia-smi"):
+        return {}, "nvidia-smi not found"
+    query = ("name,utilization.gpu,memory.used,memory.total,temperature.gpu,"
+             "power.draw,power.limit,clocks.sm,clocks.max.sm,fan.speed")
+    command = ["nvidia-smi", "--query-gpu=" + query, "--format=csv,noheader,nounits"]
+    try:
+        run = subprocess.run(command, capture_output=True, text=True, timeout=4)
+    except (OSError, subprocess.SubprocessError) as error:
+        return {}, bounded_text(error, MAX_ERROR_LENGTH)
+    if run.returncode != 0:
+        reason = (run.stderr.strip().splitlines() or ["nvidia-smi exited %d" % run.returncode])[-1]
+        return {}, bounded_text(reason, MAX_ERROR_LENGTH)
+    line = ""
+    for raw in run.stdout.splitlines():
+        if raw.strip():
+            line = raw
+            break
+    if not line:
+        return {}, "nvidia-smi listed no GPUs"
+    fields, err = parse_nvidia_csv(line)
+    if err:
+        return {}, err
+    fields["cpu"] = local_ollama_cpu()
     return fields, ""
 
 
@@ -663,31 +707,107 @@ def tegra_telemetry_local() -> tuple[dict, str]:
     return fields, ""
 
 
+def _run_ssh_snippet(host: str, snippet: str) -> tuple[str, str]:
+    command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "ServerAliveInterval=3",
+               "-o", "LogLevel=ERROR", "--", host, "sh", "-s"]
+    try:
+        result = subprocess.run(command, input=snippet, capture_output=True, text=True,
+                                timeout=SSH_TIMEOUT, check=False)
+    except FileNotFoundError:
+        return "", "ssh not found"
+    except subprocess.SubprocessError as error:
+        return "", bounded_text("ssh %s: %s" % (host, error), MAX_ERROR_LENGTH)
+    if result.returncode != 0:
+        reason = (result.stderr.strip().splitlines() or ["ssh exited %d" % result.returncode])[-1]
+        return "", bounded_text("ssh %s: %s" % (host, reason), MAX_ERROR_LENGTH)
+    return result.stdout, ""
+
+
+def parse_remote_nvidia(stdout: str) -> tuple[dict, str]:
+    cpu = parse_telemetry(stdout).get("cpu", 0.0)
+    csv_line = ""
+    for line in str(stdout or "").splitlines():
+        if line.startswith("nvidia_csv "):
+            csv_line = line[len("nvidia_csv "):].strip()
+            break
+    if not csv_line:
+        return {"cpu": cpu}, "no nvidia-smi reading"
+    fields, err = parse_nvidia_csv(csv_line)
+    if err:
+        return {"cpu": cpu}, err
+    fields["cpu"] = cpu
+    return fields, ""
+
+
+def parse_remote_amd(stdout: str) -> tuple[dict, str]:
+    fields = {"gpuName": "AMD", "cpu": parse_telemetry(stdout).get("cpu", 0.0)}
+    for line in str(stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        key, raw = parts[0], parts[1]
+        try:
+            val = float(raw)
+        except ValueError:
+            continue
+        if not math.isfinite(val) or val < 0:
+            continue
+        if key == "amd_gpu":
+            fields["gpu"] = round(min(100.0, val), 1)
+        elif key == "amd_temp":
+            fields["tempC"] = round(val * 0.001, 1)
+        elif key == "amd_freq":
+            fields["clockMhz"] = round(val * 0.000001, 1)
+        elif key == "amd_power":
+            fields["powerW"] = round(val * 0.000001, 1)
+        elif key == "amd_cap":
+            fields["powerLimitW"] = round(val * 0.000001, 1)
+    if "gpu" not in fields:
+        return fields, "AMD GPU load counter unavailable"
+    return fields, ""
+
+
 def telemetry_ssh(host: str) -> tuple[dict, str]:
     """(fields, error). BatchMode so a missing key fails now rather than
     prompting a process nobody can see; the ConnectTimeout bounds a box that
     is off, and the subprocess timeout bounds one that answers and stalls."""
-    command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "ServerAliveInterval=3",
-               "-o", "LogLevel=ERROR", "--", host, "sh", "-s"]
-    try:
-        result = subprocess.run(command, input=TELEMETRY_SNIPPET, capture_output=True, text=True,
-                                timeout=SSH_TIMEOUT, check=False)
-    except FileNotFoundError:
-        return {}, "ssh not found"
-    except subprocess.SubprocessError as error:
-        return {}, bounded_text("ssh %s: %s" % (host, error), MAX_ERROR_LENGTH)
-    if result.returncode != 0:
-        reason = (result.stderr.strip().splitlines() or ["ssh exited %d" % result.returncode])[-1]
-        return {}, bounded_text("ssh %s: %s" % (host, reason), MAX_ERROR_LENGTH)
-    fields = parse_telemetry(result.stdout)
+    stdout, err = _run_ssh_snippet(host, TELEMETRY_SNIPPET)
+    if err:
+        return {}, err
+    fields = parse_telemetry(stdout)
     if "gpu" not in fields:
         return fields, "no GPU load reading from %s" % host
+    return fields, ""
+
+
+def telemetry_ssh_nvidia(host: str) -> tuple[dict, str]:
+    stdout, err = _run_ssh_snippet(host, REMOTE_NVIDIA_SNIPPET)
+    if err:
+        return {}, err
+    fields, perr = parse_remote_nvidia(stdout)
+    if perr:
+        return fields, "%s on %s" % (perr, host)
+    return fields, ""
+
+
+def telemetry_ssh_amd(host: str) -> tuple[dict, str]:
+    stdout, err = _run_ssh_snippet(host, REMOTE_AMD_SNIPPET)
+    if err:
+        return {}, err
+    fields, perr = parse_remote_amd(stdout)
+    if perr:
+        return fields, "%s on %s" % (perr, host)
     return fields, ""
 
 
 def telemetry(host: str, gpu_info=None) -> tuple[dict, str]:
     """Hardware figures for the Ollama box. Local NVIDIA/Jetson/AMD never ssh."""
     if not is_local_host(host):
+        backend = gpu_info.get("backend") if isinstance(gpu_info, dict) else ""
+        if backend == "nvidia":
+            return telemetry_ssh_nvidia(host)
+        if backend == "amd":
+            return telemetry_ssh_amd(host)
         return telemetry_ssh(host)
     info = gpu_info if isinstance(gpu_info, dict) else this_machine_gpu()
     backend = info.get("backend") or ""

@@ -42,9 +42,9 @@ Panel {
     var w = panel.widget, s = panel.svc
     var out = [{ id: "", label: "All lanes", accent: panel.foreground }]
     if (s && s.agyPresent) out.push({ id: "agy", label: "Antigravity", accent: w.agyHot })
+    if (s && s.grokPresent) out.push({ id: "grok", label: "Grok", accent: w.grokHot })
     if (s && s.claudePresent) out.push({ id: "claude", label: "Claude", accent: w.claudeHot })
     if (s && s.codexPresent) out.push({ id: "codex", label: "Codex", accent: w.codexHot })
-    if (s && s.grokPresent) out.push({ id: "grok", label: "Grok", accent: w.grokHot })
     if (s && s.kimiPresent) out.push({ id: "kimi", label: "Kimi", accent: w.kimiHot })
     if (s && s.zcodePresent) out.push({ id: "zcode", label: "Zcode", accent: w.zcodeHot })
     if (s && s.localEnabled && s.hasComputeGpu) out.push({ id: "local", label: "Local GPU", accent: w.localHot })
@@ -457,6 +457,7 @@ Panel {
     listProc.command = ["python3", svc.localControlPath, "--url", svc.ollamaUrl, "--host", svc.localHost, "list"]
     listProc.launched = false
     listProc.timedOut = false
+    listKillTimer.stop()
     listProc.running = true
     listWatchdog.restart()
   }
@@ -519,8 +520,8 @@ Panel {
     property bool timedOut: false
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: panel.parseLocalModels(text) }
     onStarted: launched = true
-    onRunningChanged: if (!running && !launched) { listWatchdog.stop(); panel.localNote = "python3 not found" }
-    onExited: listWatchdog.stop()
+    onRunningChanged: if (!running && !launched) { listWatchdog.stop(); listKillTimer.stop(); panel.localNote = "python3 not found" }
+    onExited: { listWatchdog.stop(); listKillTimer.stop() }
   }
   Timer {
     id: listWatchdog
@@ -530,7 +531,14 @@ Panel {
       listProc.timedOut = true
       listProc.signal(15)
       panel.localNote = "Model list timed out"
+      listKillTimer.restart()
     }
+  }
+  Timer {
+    id: listKillTimer
+    interval: 3000
+    repeat: false
+    onTriggered: if (listProc.running) listProc.signal(9)
   }
 
   Process {
@@ -3095,7 +3103,7 @@ Panel {
           rowSpacing: Style.space(panel.tight(14, 10, 8))
 
           Repeater {
-            model: ["agy", "claude", "codex", "grok", "kimi", "zcode", "hex"]
+            model: ["agy", "grok", "claude", "codex", "kimi", "zcode", "hex"]
             delegate: SubCard {
               required property string modelData
               agent: modelData

@@ -883,6 +883,50 @@ class InstallAndUnitsHygieneAuditTests(unittest.TestCase):
         local_tests_src = (ROOT / "tests/test_local_scripts.py").read_text(encoding="utf-8")
         self.assertIn("user@", local_tests_src)
 
+    def test_remote_nvidia_and_amd_telemetry_dispatch(self):
+        st = load_script(ROOT / "bin" / "burnbar-local-status", "burnbar_local_status_remote_gpu")
+
+        captured = []
+
+        def fake_run(cmd, input="", **_kwargs):
+            captured.append((cmd, input))
+            if "nvidia-smi" in input:
+                return subprocess.CompletedProcess(
+                    cmd, 0,
+                    stdout="cpu_ticks 25 100\nnvidia_csv RTX 5070, 84, 9216, 12288, 67, 145.5, 250.0, 2400, 2700, 55\n",
+                    stderr="",
+                )
+            if "amd_gpu" in input:
+                return subprocess.CompletedProcess(
+                    cmd, 0,
+                    stdout="cpu_ticks 12 100\namd_gpu 91\namd_temp 63000\namd_freq 2200000000\namd_power 98500000\namd_cap 120000000\n",
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="cpu_ticks 5 100\ngpu_load 500\n", stderr="")
+
+        with mock.patch.object(st, "is_local_host", return_value=False), \
+             mock.patch.object(st.subprocess, "run", side_effect=fake_run):
+            nv, nv_err = st.telemetry("gpu-box", {"backend": "nvidia"})
+            self.assertEqual(nv_err, "")
+            self.assertEqual(nv["gpuName"], "RTX 5070")
+            self.assertEqual(nv["gpu"], 84.0)
+            self.assertEqual(nv["vramUsedMb"], 9216)
+            self.assertEqual(nv["powerW"], 145.5)
+            self.assertEqual(nv["cpu"], 25.0)
+
+            amd, amd_err = st.telemetry("amd-box", {"backend": "amd"})
+            self.assertEqual(amd_err, "")
+            self.assertEqual(amd["gpu"], 91.0)
+            self.assertEqual(amd["tempC"], 63.0)
+            self.assertEqual(amd["clockMhz"], 2200.0)
+            self.assertEqual(amd["powerW"], 98.5)
+            self.assertEqual(amd["powerLimitW"], 120.0)
+            self.assertEqual(amd["cpu"], 12.0)
+
+            teg, teg_err = st.telemetry("jetson-box", {"backend": "tegra"})
+            self.assertEqual(teg_err, "")
+            self.assertEqual(teg["gpu"], 50.0)
+
 
 if __name__ == "__main__":
     unittest.main()

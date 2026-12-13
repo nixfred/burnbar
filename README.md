@@ -676,6 +676,39 @@ install, silently. That is why 1.1 exists.
 If the collector cannot run, the strip turns solid red and the tooltip says why.
 A wedged run is killed by a 75-second watchdog. It never fails silently.
 
+### Other machines
+
+Transcripts exist only where an agent ran. If you drive the same accounts from
+more than one box, for example a laptop whose bar you watch and a server you
+run Claude Code or Codex on over ssh, the plan-limit gauges already see all of
+it (they come from the provider), but the strip and the token totals would show
+only this machine's share. Name the other boxes in `sources`:
+
+```json
+{ "id": "nixfred.burnbar", "sources": "thx" }
+```
+
+Each one is an ssh alias, and needs key-based ssh and `python3`. Nothing is
+installed there. Every 30 seconds at most (the strip still refreshes every few
+seconds from the last answer), `burnbar-collect` runs `ssh <host> python3 -
+--emit` with itself on stdin. In `--emit` mode it scans that machine's
+transcripts with the same extractors and its own incremental cache (under
+`~/.local/state/burnbar-source/`, apart from any Burn Bar running there), prints
+the points inside your window and exits. It reads no limits and makes no
+network calls of its own.
+
+What comes back is per turn: a timestamp, token counts, the message or request
+id, and the model name. Sessions are named by a hash of their path, so project
+names never cross. Claude and Zcode turns join the same id dedupe as local ones,
+so a turn seen from two machines (a synced transcript directory, say) counts
+once. Kimi turns on a source still land in Kimi's lane, and a lane another
+machine uses appears on this one even if it has never run that agent.
+
+A host that does not answer is asked again after two minutes. Turns already
+fetched keep counting until they age out, and the cockpit footer says what went
+wrong. When it works, the footer reads `collected 3s ago · with thx`. A source
+that resolves to this machine is skipped rather than counted twice.
+
 ## Privacy
 
 Burn Bar reads your Claude, Codex, Grok, Zcode, and Antigravity transcripts
@@ -687,7 +720,8 @@ HTTP to `ollamaUrl` (default `http://127.0.0.1:11434`) and `ssh` to `localHost`
 when a compute GPU was detected and `localHost` is another machine; HTTPS to
 Kimi's API (`/me` and `/usages`) when `KIMI_API_KEY` is set; and HTTP to
 `hexUrl` (`/api/ps`, `/api/tags`, `/api/version`, `/_meter/usage`) when
-`hexUrl` is set. The meter on an Ollama box logs one line per request: path,
+`hexUrl` is set; and `ssh` to each host in `sources`, which answers with token
+counts only (see Other machines). The meter on an Ollama box logs one line per request: path,
 model, status, two token counts, latency and client address, never prompts or
 replies.
 
@@ -740,6 +774,7 @@ Set from the Omarchy plugin settings UI, or in `shell.json`.
 | `localHost` | `localhost` | `localhost` for a GPU on this machine, or an ssh alias of another box |
 | `meterUnit` | `ollama-meter` | The unit on that box whose journal carries one line per request |
 | `hexUrl` | `""` | Shared Ollama box URL reached over HTTP (e.g. `http://hex:11434`). Empty disables network probes for the shared box |
+| `sources` | `""` | Other machines whose transcripts count toward the same strip: ssh aliases, space or comma separated, up to 8 (see Other machines). Empty reads only this machine |
 | `themeColors` | true | Take each lane's hue from the active Omarchy theme; off pins the built-in colour ramp |
 | `emberFlicker` | true | Live flicker on hot cells |
 | `sparks` | true | Rising embers while anything is burning |

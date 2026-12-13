@@ -124,6 +124,9 @@ ok "Zcode identity, warm cache, local-only roots and retention"
 run_quiet "Antigravity (agy) transcript, quota, tier and account" python3 -m unittest discover -s tests -p 'test_agy.py' -q
 ok "Antigravity (agy) transcripts, limits, tier and account"
 
+run_quiet "other machines (--source / --emit)" python3 -m unittest discover -s tests -p 'test_sources.py' -q
+ok "other machines: counts only, no paths, one turn counted once, a down host degrades"
+
 run_quiet "hex shared-box accounting" python3 -m unittest discover -s tests -p 'test_hex.py' -q
 ok "hex: ledger lines count once, the probe is cached, an unreachable box degrades"
 grep -q 'sameBoxAsHex' Service.qml && grep -q 'sameBoxAsHex' BarWidget.qml \

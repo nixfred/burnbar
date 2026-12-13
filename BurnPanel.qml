@@ -3540,13 +3540,16 @@ Panel {
           Caption {
             Layout.fillWidth: true
             text: panel.svc && panel.svc.lastError !== "" ? panel.svc.lastError
+              : panel.svc && panel.svc.sourcesError !== "" ? "other machine: " + panel.plainText(panel.svc.sourcesError, 120)
               : "the dashed diagonal is an even spend: a line above it is over budget"
                 + "  ·  click a headline to flip budget and tokens"
                 + (panel.glowMode !== "off" ? "  ·  a card glows for: " + panel.glowLabel() + " (SETUP)" : "")
-            color: panel.svc && panel.svc.lastError !== "" ? Commons.Color.urgent : panel.dim
+            color: panel.svc && (panel.svc.lastError !== "" || panel.svc.sourcesError !== "") ? Commons.Color.urgent : panel.dim
           }
           Caption {
             text: "collected " + panel.agoText(panel.svc ? panel.svc.generatedAt : 0)
+              + (panel.svc && panel.svc.sourcesOk.length > 0
+                ? " · with " + panel.plainText(panel.svc.sourcesOk.join(", "), 60) : "")
               + "  ·  R refresh  ·  Esc close"
               + (panel.density > 0 && panel.pluginVersion !== "" ? "  ·  Burn Bar v" + panel.pluginVersion : "")
           }

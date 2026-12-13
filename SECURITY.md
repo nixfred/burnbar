@@ -78,7 +78,7 @@ prompt, never the reply. The journal line is the whole record.
 ## What leaves your machine
 
 Burn Bar has no telemetry, no update check, and no remote endpoint of its
-own. Four things do generate network traffic, and you should know all four:
+own. Five things do generate network traffic, and you should know all five:
 
 1. **Omarchy's usage collectors, which Burn Bar triggers.** Every
    `limitsRefreshSec` seconds (default 300), on panel open and on refresh,
@@ -132,6 +132,23 @@ own. Four things do generate network traffic, and you should know all four:
      and client split (plain Ollama returns 404 and the card falls back to
      this-machine counts)
    Leave `hexUrl` empty and Burn Bar makes no network requests for it.
+5. **Other machines (`sources`)**, only when `sources` (or `BURNBAR_SOURCES`)
+   names at least one host (empty by default). At most every 30 seconds per
+   host, two minutes after a failure, `bin/burnbar-collect` runs
+   `ssh -o BatchMode=yes -o ConnectTimeout=3 -- <host> python3 - --emit
+   --window N --buckets N` and writes its own source to that process's stdin,
+   so the remote runs exactly the code installed here. Nothing is installed
+   there. What leaves this machine is the collector itself. What comes back is,
+   per turn inside the window: a timestamp, token counts, the Claude
+   `message.id` or Zcode `requestId`, the model name, and a 16-hex-digit
+   SHA-256 prefix of the transcript path in place of the path. No prompt or
+   reply text and no paths. The answer is capped at 8 MiB, parsed as JSON, and
+   rebuilt field by field (bounded integers, strings truncated), and a
+   malformed answer is dropped whole. Host names follow the `localHost` rule
+   (one printable word, never starting with `-`, passed after `--`, at most 8
+   hosts). A host that resolves to this machine is skipped.
+   `--emit` itself reads only that machine's transcript stores and makes no
+   network calls; it exits before the limits, Kimi, hex and Ollama code.
 
 The Ollama URL is validated (http/https with a host, no query or fragment)
 before use, responses are capped at 1 MiB, model counts and string fields are
@@ -155,6 +172,8 @@ timer tick.
 | `~/.local/state/omarchy/burnbar/limit-samples.jsonl` | Append-only timestamped plan-limit percentage samples (pruned after 40 days and thinned on rewrite) used to compute burn rate, projections, and burndown curves |
 | `~/.local/state/omarchy/burnbar/pace-ack.json` | Written by `BarWidget.qml` when you click a pace-warning chip to dismiss it; stores the window key, reset timestamp, and acknowledged pace stage across shell restarts |
 | `~/.local/state/omarchy/burnbar/hex-probe.json` | Cached `/api/ps`, `/api/tags`, `/api/version`, and `/_meter/usage` probe results for `hexUrl` (never stores prompts or replies) |
+| `~/.local/state/omarchy/burnbar/sources.json` | Only with `sources` set: per host, when it was last asked and last answered, the last error, and its last answer (the per-turn points described under "What leaves your machine", with hashed session keys) |
+| On each `sources` host: `~/.local/state/burnbar-source/scan-cache.json`, `collect.lock` | The same incremental scan cache and lock as above, for `--emit` runs, kept apart from any Burn Bar that box runs for its own bar |
 | `~/.local/state/omarchy/burnbar/hex-samples.jsonl` | Append-only resident-memory and warm-model samples from `hexUrl` (trimmed when over 400 KB) used to plot box memory over time and count model swaps |
 
 `scan-cache.json` keys on absolute transcript paths, which include your project
@@ -206,7 +225,10 @@ Burn Bar's own scripts:
   collection is enabled; makes HTTPS `GET` requests to Kimi's `/me` and
   `/usages` endpoints when `KIMI_API_KEY` is configured; and makes HTTP `GET`
   requests to `hexUrl` (`/api/ps`, `/api/tags`, `/api/version`, `/_meter/usage`)
-  when `hexUrl` is set. A run that exceeds 75 seconds is killed by a watchdog.
+  when `hexUrl` is set; and runs `ssh <host> python3 - --emit` for each host in
+  `sources` (up to 8 aliases, the same 128-character, no-leading-`-` rule),
+  all in parallel with a shared 15-second timeout.
+  A run that exceeds 75 seconds is killed by a watchdog.
 - `burnbar-local-status` on the local poll timer: two HTTP calls and one
   `ssh` running a fixed `sh -c` snippet that only reads files. A run over 15
   seconds is killed.

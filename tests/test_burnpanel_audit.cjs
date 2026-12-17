@@ -502,7 +502,20 @@ test("HEX remote GPU telemetry wiring in Service.qml, BurnPanel.qml, and BarWidg
   assert.match(svcQml, /property real hexGpuAvgPct:\s*-1/);
   assert.match(svcQml, /root\.hexGpu = root\.hexAll && root\.hexAll\.gpu/);
 
-  assert.match(qml, /readonly property bool hasHexGpu:\s*!!svc && !!svc\.hexGpu && svc\.hexGpu\.busyPct !== undefined/);
+  assert.match(qml, /readonly property bool hasHexGpu:\s*hexTelemetry\.busyPct !== undefined/);
+  assert.match(qml, /readonly property var hexTelemetry: sv\("hex", "Gpu", \(\{\}\)\)/);
+  assert.match(qml, /readonly property var hexUsage: sv\("hex", "All", \(\{\}\)\)/);
+  assert.doesNotMatch(qml, /panel\.svc\.hex(?:Gpu|All|LastSwapAt)\b/);
+  const ctx = { panel: { svc: null } };
+  vm.createContext(ctx);
+  vm.runInContext(extractFunction(qml, "sv"), ctx);
+  for (const [suffix, key] of [["Gpu", "busyPct"], ["All", "requests"]]) {
+    const field = "hex" + suffix;
+    ctx.panel.svc = { [field]: { [key]: 45 } };
+    assert.equal(ctx.sv("hex", suffix, {})[key], 45);
+    ctx.panel.svc = null;
+    assert.equal(ctx.sv("hex", suffix, {})[key], undefined);
+  }
   assert.match(qml, /BOX GPU  ·  MEMORY & COMPUTE  ·  ALL CLIENTS/);
   assert.match(qml, /label:\s*panel\.hasHexGpu \? "GPU %" : "PEAK GB"/);
   assert.match(qml, /label:\s*panel\.hasHexGpu \? "1M AVG %" : "SWAPS"/);

@@ -1026,10 +1026,14 @@ Panel {
   // hex's card is about the whole box, so its headline is what the box holds.
   // True when a meter in front of hex reports every client's tokens; otherwise the card is
   // honest that its token numbers are this machine's own.
-  readonly property bool hexAllOn: !!svc && !!svc.hexAll && svc.hexAll.requests !== undefined
-  readonly property bool hasHexGpu: !!svc && !!svc.hexGpu && svc.hexGpu.busyPct !== undefined
+  // The shell detaches the service before destroying the panel. A visibility
+  // binding can still be true for one evaluation while its data disappears.
+  readonly property var hexUsage: sv("hex", "All", ({}))
+  readonly property var hexTelemetry: sv("hex", "Gpu", ({}))
+  readonly property bool hexAllOn: hexUsage.requests !== undefined
+  readonly property bool hasHexGpu: hexTelemetry.busyPct !== undefined
   function hexAllTable(key) {
-    var out = {}, t = svc && svc.hexAll ? svc.hexAll[key] : null
+    var out = {}, t = hexUsage[key]
     for (var k in t) out[k] = Number(t[k].tokens || 0)
     return out
   }
@@ -1708,12 +1712,12 @@ Panel {
     readonly property bool budgetHero: panel.heroMode === "budget" && primary !== null && !primaryUnknown
     readonly property bool hexAll: agent === "hex" && panel.hexAllOn
     readonly property bool warmMode: agent === "hex" && !panel.hexAllOn && Object.keys(panel.sv("hex", "WarmMs", ({}))).length > 0
-    readonly property real total: hexAll ? Number(panel.svc.hexAll.prompt || 0) + Number(panel.svc.hexAll.output || 0)
+    readonly property real total: hexAll ? Number(panel.hexUsage.prompt || 0) + Number(panel.hexUsage.output || 0)
       : Number(panel.sv(agent, "Total", 0))
     // Nothing burned in the window: the budget half of the card still matters,
     // the burn half is rows of zeros and an empty graph. It collapses to a line.
     readonly property bool active: total > 0
-    readonly property var split: hexAll ? ({ input: panel.svc.hexAll.prompt, cacheWrite: 0, output: panel.svc.hexAll.output, cacheRead: 0 })
+    readonly property var split: hexAll ? ({ input: panel.hexUsage.prompt, cacheWrite: 0, output: panel.hexUsage.output, cacheRead: 0 })
       : panel.sv(agent, "Split", ({}))
     readonly property real splitSum: Math.max(1, panel.splitTotal(split))
     // hex ranks models by how long each stayed warm on the box (any client); the others by tokens.
@@ -1781,8 +1785,8 @@ Panel {
         Item {
           readonly property bool hot: card.agent === "hex"
             ? (panel.rateNow("hex") > 0
-               || (card.hexAll && Number(panel.svc.hexAll.inflight || 0) > 0)
-               || (panel.hasHexGpu && (Number(panel.svc.hexGpu.busyPct || 0) >= 15 || Number(panel.svc.hexGpu.avgBusyPct || 0) >= 15)))
+               || (card.hexAll && Number(panel.hexUsage.inflight || 0) > 0)
+               || (panel.hasHexGpu && (Number(panel.hexTelemetry.busyPct || 0) >= 15 || Number(panel.hexTelemetry.avgBusyPct || 0) >= 15)))
             : panel.rateNow(card.agent) > 0
           Layout.preferredWidth: Style.space(8)
           Layout.preferredHeight: Style.space(8)
@@ -1942,8 +1946,8 @@ Panel {
             id: heroValue
             visible: !card.budgetHero
             target: card.agent === "hex"
-              ? (panel.hasHexGpu && Number(panel.svc.hexGpu.vramUsedGb || 0) > 0
-                  ? Number(panel.svc.hexGpu.vramUsedGb) : Number(panel.sv("hex", "ResidentGb", 0)))
+              ? (panel.hasHexGpu && Number(panel.hexTelemetry.vramUsedGb || 0) > 0
+                  ? Number(panel.hexTelemetry.vramUsedGb) : Number(panel.sv("hex", "ResidentGb", 0)))
               : card.total
             format: card.agent === "hex" ? function(v) { return Math.round(v) + " GB" }
               : panel.widget.compact
@@ -1965,8 +1969,8 @@ Panel {
                 font.bold: true
                 color: panel.foreground
                 text: card.agent === "hex"
-                  ? (panel.hasHexGpu && Number(panel.svc.hexGpu.vramTotalGb || 0) > 0
-                      ? "GPU memory of " + Math.round(Number(panel.svc.hexGpu.vramTotalGb)) + " GB  ·  "
+                  ? (panel.hasHexGpu && Number(panel.hexTelemetry.vramTotalGb || 0) > 0
+                      ? "GPU memory of " + Math.round(Number(panel.hexTelemetry.vramTotalGb)) + " GB  ·  "
                         + panel.hexWarmCount + " Ollama warm (" + Math.round(Number(panel.sv("hex", "ResidentGb", 0))) + " GB)"
                       : "resident now  ·  " + panel.hexWarmCount + " warm of " + panel.sv("hex", "Installed", 0) + " installed")
                   : (card.budgetHero && card.primary)
@@ -2013,7 +2017,7 @@ Panel {
                 if (card.agent === "hex") {
                   if (panel.hexState() !== "") return panel.hexState()
                   if (panel.hasHexGpu) {
-                    var g = panel.svc.hexGpu
+                    var g = panel.hexTelemetry
                     return "GPU " + Math.round(Number(g.busyPct || 0)) + "% now (" + Math.round(Number(g.avgBusyPct || 0)) + "% 1m)"
                       + (g.tempC !== undefined ? "  ·  " + Math.round(Number(g.tempC)) + "°C" : "")
                       + (g.powerW !== undefined ? "  ·  " + Math.round(Number(g.powerW)) + " W" : "")
@@ -2253,12 +2257,12 @@ Panel {
             spacing: Style.space(8)
             MiniStat {
               label: panel.hasHexGpu ? "GPU %" : "PEAK GB"
-              value: panel.hasHexGpu ? Number(panel.svc.hexGpu.busyPct || 0) : Number(panel.sv("hex", "PeakGb", 0))
+              value: panel.hasHexGpu ? Number(panel.hexTelemetry.busyPct || 0) : Number(panel.sv("hex", "PeakGb", 0))
               tone: card.accent
             }
             MiniStat {
               label: panel.hasHexGpu ? "1M AVG %" : "SWAPS"
-              value: panel.hasHexGpu ? Number(panel.svc.hexGpu.avgBusyPct || 0) : Number(panel.sv("hex", "Swaps", 0))
+              value: panel.hasHexGpu ? Number(panel.hexTelemetry.avgBusyPct || 0) : Number(panel.sv("hex", "Swaps", 0))
               tone: !panel.hasHexGpu && panel.widget && panel.widget.hexThrash && panel.widget.hexThrash.thrashing ? Commons.Color.urgent : panel.foreground
             }
             MiniStat {
@@ -2301,10 +2305,10 @@ Panel {
             Caption {
               Layout.minimumWidth: 0
               text: card.agent === "hex"
-                ? (card.hexAll ? panel.svc.hexAll.requests : panel.sv("hex", "Turns", 0)) + " requests"
-                  + (card.hexAll && panel.svc.hexAll.errors > 0 ? " (" + panel.svc.hexAll.errors + " failed)" : "")
-                  + ((card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))) > 0
-                      ? "  ·  " + Number(card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))).toFixed(0) + " tok/s" : "")
+                ? (card.hexAll ? panel.hexUsage.requests : panel.sv("hex", "Turns", 0)) + " requests"
+                  + (card.hexAll && panel.hexUsage.errors > 0 ? " (" + panel.hexUsage.errors + " failed)" : "")
+                  + ((card.hexAll ? panel.hexUsage.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))) > 0
+                      ? "  ·  " + Number(card.hexAll ? panel.hexUsage.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))).toFixed(0) + " tok/s" : "")
                 : panel.cardsWrapped ? Math.round(panel.cacheShare(card.split) * 100) + "% cached"
                 : "cache read " + panel.widget.compact(card.split.cacheRead || 0) + "  ·  "
                 + Math.round(panel.cacheShare(card.split) * 100) + "% of input"
@@ -2478,14 +2482,15 @@ Panel {
               return panel.sv("hex", "Turns", 0) + " requests from this machine  ·  active " + panel.agoText(panel.sv("hex", "LastAt", 0))
             var thr = panel.widget ? panel.widget.hexThrash : null
             if (thr && thr.thrashing) {
-              var lead = card.hexAll && panel.svc.hexAll.inflight > 0 ? panel.svc.hexAll.inflight + " in flight  ·  " : ""
+              var lead = card.hexAll && panel.hexUsage.inflight > 0 ? panel.hexUsage.inflight + " in flight  ·  " : ""
               return lead + "⚠ " + thr.swaps + " swaps  ·  "
                 + (thr.anchorId !== "" ? panel.prettyModel(thr.anchorId) + " warm " + panel.warmSpan(thr.anchorMs) + " (new model evicts it)" : "frequent model evictions")
             }
-            return (card.hexAll ? (panel.svc.hexAll.inflight > 0 ? panel.svc.hexAll.inflight + " in flight  ·  " : "idle  ·  ")
-                    + "last request " + panel.agoText(panel.svc.hexAll.lastAt) + "  ·  " : "")
-                + (panel.svc.hexLastSwapAt > 0 ? "last model swap " + panel.agoText(panel.svc.hexLastSwapAt) : "no model swap in this window")
-                + (card.hexAll ? "" : "  ·  sampled by Burn Bar, covers every client")
+            var swapAt = panel.sv("hex", "LastSwapAt", 0)
+            var swap = swapAt > 0 ? "swap " + panel.agoText(swapAt) : "no swaps"
+            if (!card.hexAll) return swap + "  ·  all clients"
+            var state = panel.hexUsage.inflight > 0 ? panel.hexUsage.inflight + " in flight" : "idle"
+            return state + "  ·  request " + panel.agoText(panel.hexUsage.lastAt) + "  ·  " + swap
           }
           return panel.sv(card.agent, "Turns", 0) + " turns  ·  " + panel.sv(card.agent, "Sessions", 0)
             + " sessions  ·  active " + panel.agoText(panel.sv(card.agent, "LastAt", 0))

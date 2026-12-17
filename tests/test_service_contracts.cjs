@@ -727,6 +727,15 @@ test('SVC-7: agyQuotaPace uses agyWeekly >= 0 guard so weekly % never pairs with
     return { agyWeekly, agyQuota, agyWeeklyPace, agyQuotaPace };
   }
 
+  for (const percent of [null, false, "", NaN, -1]) {
+    const rows = [{ label: 'Weekly (7-day)', percent, resetsAt: future, pace: { ratio: 1.6 } }];
+    assert.equal(ctx.limitPercent(rows, 'weekly', now, true), -1);
+    assert.equal(ctx.limitPace(rows, 'weekly', now, true), null);
+  }
+  const first = evalAgy([{ label: 'Weekly (7-day)', percent: 0.01, resetsAt: future,
+    pace: { ratio: -1, windowMs: 604800000 } }]);
+  assert.equal(first.agyQuotaPace.windowMs, 604800000);
+
   // Weekly % present with NO pace + session row WITH pace -> agyQuotaPace MUST be null!
   const mixed = evalAgy([
     { label: 'Weekly (7-day)', percent: 0.30, resetsAt: future, pace: null },

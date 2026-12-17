@@ -10,18 +10,9 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Detail view for Burn Bar. The bar answers "is something burning right now";
-// this is the cockpit: what, how much, how fast, how close to the wall, and
-// what the GPU is doing about it, all in one glance, never a scroll.
-//
-// Two columns, hard split. Left is metered cloud spend in tokens; right is the
-// Ollama box (nano, a Jetson on the tailnet) in watts, degrees and megabytes.
-// Different money, different units, so they never share a column.
-//
-// Column widths are set explicitly from the content width, never through the
-// layout engine's own preferred-size negotiation: a RowLayout whose children
-// size themselves from the row's width is a binding loop, and the first
-// version of this panel shipped with the left column bleeding under the right.
+// The strip follows recent activity. The panel compares remaining allowances,
+// their reset clocks and token activity, in the same order as the strip.
+// Only individual data lists scroll. Setup shares the same keyboard surface.
 Panel {
   id: panel
   moduleName: "nixfred.burnbar"
@@ -39,20 +30,14 @@ Panel {
   // Kept independent of panel.tick so the SetupRow Repeater does not tear down
   // and rebuild every second; each row reads paceNote() itself on the tick.
   function viewOptions() {
-    var w = panel.widget, s = panel.svc
-    var out = [{ id: "", label: "All lanes", accent: panel.foreground }]
-    if (s && s.agyPresent) out.push({ id: "agy", label: "Antigravity", accent: w.agyHot })
-    if (s && s.grokPresent) out.push({ id: "grok", label: "Grok", accent: w.grokHot })
-    if (s && s.claudePresent) out.push({ id: "claude", label: "Claude", accent: w.claudeHot })
-    if (s && s.codexPresent) out.push({ id: "codex", label: "Codex", accent: w.codexHot })
-    if (s && s.kimiPresent) out.push({ id: "kimi", label: "Kimi", accent: w.kimiHot })
-    if (s && s.zcodePresent) out.push({ id: "zcode", label: "Zcode", accent: w.zcodeHot })
-    if (s && s.localEnabled && s.hasComputeGpu) out.push({ id: "local", label: "Local GPU", accent: w.localHot })
-    var lanes = w.focusLanes || []
-    // With nothing singled out every subscription IS showing, so every box is
-    // ticked: a row of empty boxes under a ticked "All" reads as a contradiction.
-    for (var i = 0; i < out.length; i++)
-      out[i].current = lanes.length === 0 || lanes.indexOf(out[i].id) >= 0
+    var w = panel.widget, ids = w.knownLanes()
+    var out = [{ id: "", label: "All lanes", accent: panel.foreground, current: true }]
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i], local = id === "local", checked = w.focusOk(id)
+      out.push({ id: id, label: local ? "Local GPU" : w.subName(id),
+                 accent: local ? w.localHot : w.subColor(id), current: checked })
+      if (!checked) out[0].current = false
+    }
     return out
   }
 
@@ -63,8 +48,9 @@ Panel {
     void panel.tick
     var live = panel.widget.liveFor(id, Date.now())
     if (!live) return ""
-    if (live.spent) return "spent until it resets"
-    if (live.over) return "rest it " + panel.widget.spanWords(live.comeBackMs)
+    if (live.spent) return "spent"
+    if (panel.widget.snapshotOutrun(id)) return "snapshot"
+    if (live.over) return "above pace"
     if (live.banked >= 0.01) return Math.round(live.banked * 100) + "% banked"
     return "on pace"
   }
@@ -86,7 +72,10 @@ Panel {
   }
 
   readonly property color foreground: widget.bar ? widget.bar.foreground : Commons.Color.foreground
-  readonly property color dim: Qt.darker(foreground, 1.5)
+  readonly property color dim: Util.alpha(foreground, 0.78)
+  readonly property color surface: Util.alpha(foreground, 0.035)
+  readonly property color heading: Commons.Color.accent
+  readonly property color caution: panel.widget.contrastOn(Qt.rgba(1, 0.745, 0.44, 1), Commons.Color.background) >= 4.5 ? "#ffbe70" : "#8a4700"
   readonly property color faint: Util.alpha(foreground, 0.10)
   readonly property string fontFamily: widget.bar ? widget.bar.fontFamily : Style.font.family
 
@@ -211,7 +200,7 @@ Panel {
     var hours = Math.floor((mins % 1440) / 60)
     if (days > 0) return days + "d " + hours + "h"
     if (hours > 0) return hours + "h " + (mins % 60) + "m"
-    return mins + "m"
+    return mins === 0 ? "<1m" : mins + "m"
   }
 
   function agoText(ms) {
@@ -229,66 +218,54 @@ Panel {
     return t > 0 ? Qt.formatTime(new Date(t), "h:mm AP") : "--"
   }
 
-  // The one word this row is really about. Ratios are for the sentence; the
-  // headline has to be readable without translating anything.
-  function paceVerdict(limit, unknown) {
+  // All verdicts, gauges and countdowns advance on the same clock. The
+  // primary card passes its live value to preserve snapshot credit limits.
+  function windowLive(limit, unknown) {
     void panel.tick
-    if (unknown || !limit || !limit.pace) return { word: "", color: panel.dim }
-    var r = Number(limit.pace.ratio)
-    if (!(r >= 0)) return { word: "", color: panel.dim }
-    if (r > 1.5) return { word: "WAY OVER", color: Commons.Color.urgent }
-    if (r > 1.05) return { word: "OVER", color: Qt.lighter(Commons.Color.urgent, 1.35) }
-    if (r > 0.9) return { word: "AT PACE", color: panel.foreground }
-    return { word: "ON TRACK", color: panel.widget.gaugeColor(0.2) }
+    if (unknown || !limit || !limit.pace) return null
+    var reset = Date.parse(String(limit.resetsAt || "")) || Number(limit.pace.resetsMs)
+    return panel.widget.paceLive(limit.percent, reset, limit.pace.windowMs, Date.now())
   }
-
-  // The budget sentence under a limit row. On budget means an even spend across
-  // the window, so the pace ratio is used-over-elapsed: 1.0 is exactly on pace.
-  // Everything here is withheld rather than guessed - a row with no measured
-  // rate says nothing about "at this rate" instead of inventing one.
-  function paceText(limit, unknown) {
+  function paceVerdict(limit, unknown, reading) {
+    var live = reading === undefined ? windowLive(limit, unknown) : reading
+    if (!live) return { word: "", color: panel.dim }
+    if (live.spent) return { word: "SPENT", color: Commons.Color.urgent }
+    if (live.over) return { word: "ABOVE PACE", color: panel.caution }
+    if (live.banked >= 0.01) return { word: "BANKED", color: panel.widget.gaugeColor(0.2) }
+    return { word: "ON PACE", color: panel.foreground }
+  }
+  function shareText(share) {
+    var pct = 100 * Math.max(0, share)
+    return pct > 0 && pct < 0.05 ? "<0.1%" : pct.toFixed(1) + "%"
+  }
+  function allowanceText(live) {
+    if (!live || live.spent) return ""
+    if (live.leftMs >= 86400000) return shareText(live.daily) + " / day"
+    if (live.leftMs < 3600000) return "Use by reset"
+    return shareText((1 - live.used) * 3600000 / live.leftMs) + " / hour"
+  }
+  function paceText(limit, unknown, reading) {
     void panel.tick
-    if (unknown || !limit || !limit.pace) return { text: "", urgent: false }
-    var p = limit.pace
-    var r = Number(p.ratio)
-    if (!(r >= 0)) return { text: "", urgent: false }
-    var over = r > 1.05
-    // How far ahead or behind is the standing line's job now (banked, or a
-    // way back), so this sentence is only what follows from it: how fast you
-    // may go, where that ends, and when to stop today.
-    var parts = []
-
-    var a = Number(p.allowancePerHour)
-    if (a >= 0) {
-      // A window with nothing left must not be told it may spend 0.0%/h: at
-      // that point the only thing that helps is the reset.
-      if (a < 0.0005) parts.push("nothing left until it resets")
-      else if (a >= 1) parts.push("the rest is yours to spend")
-      else if (over) parts.push("slow to " + (a * 100).toFixed(1) + "%/h to make it")
-      else parts.push("you can spend " + (a * 100).toFixed(1) + "%/h and still make it")
-    }
-
-    // "At this rate" is only worth saying when something is actually burning.
-    // A measured rate of zero means idle, and "ends at 0%" is noise.
+    var live = reading === undefined ? windowLive(limit, unknown) : reading
+    if (!live) return { text: "", urgent: false }
+    var p = limit.pace, parts = [], now = Date.now()
+    if (live.spent) return { text: "Resets " + dayClockText(new Date(live.resetsMs).toISOString()), urgent: true }
+    if (live.over) parts.push("Even pace in " + panel.widget.clockSpan(live.comeBackMs) + " if idle")
+    else if (live.banked >= 0.01) parts.push(shareText(live.banked) + " banked  ·  " + panel.widget.clockSpan(live.bankedMs) + " ahead")
+    else parts.push("On pace for this reset")
     if (Number(p.ratePerHour) > 0.00005) {
-      if (Number(p.dryAt) > 0)
-        parts.push("at this rate dry " + dayClockText(new Date(Number(p.dryAt)).toISOString()))
-      else if (Number(p.projected) >= 0)
-        parts.push("at this rate ends at " + Math.round(Number(p.projected) * 100) + "%")
+      var dry = Number(p.dryAt)
+      if (dry > now && dry < live.resetsMs)
+        parts.push("At this rate, empty " + dayClockText(new Date(dry).toISOString()))
+      else if (Number(p.projected) >= 0 && Number(p.projected) <= 1)
+        parts.push("Projected use " + Math.round(Number(p.projected) * 100) + "%")
     }
-
-    // The rate says how fast; this says when to put it down so tomorrow still
-    // has its own share of what is left.
-    var stopIn = Number(p.stopInMs)
-    if (stopIn > 0)
-      parts.push("stop in " + spanText(stopIn) + " (" + clockText(Number(p.stopAtMs)) + ") to leave tomorrow whole")
-
-    if (p.overDaily === true) {
-      var rec = Number(p.recoverInMs)
-      parts.push(rec > 0 ? "today's share is gone · square again in " + spanText(rec) + " if you stop"
-                         : "today's share is gone")
-    }
-    return { text: parts.join("  ·  "), urgent: over }
+    var stop = Number(p.stopAtMs)
+    if (stop > now && stop < live.resetsMs)
+      parts.push("Next 24h share runs out " + clockText(stop))
+    if (p.overDaily === true) parts.push("Above today's share")
+    var summary = parts.shift()
+    return { text: summary + (parts.length ? "\n" + parts.join("  ·  ") : ""), urgent: live.over }
   }
 
   // "2h 10m", "45m" - a duration a human can act on, never a decimal of hours.
@@ -946,7 +923,7 @@ Panel {
   readonly property string guideHeadline: { void panel.tick; return widget.guideHeadline() }
   readonly property string guideReason: { void panel.tick; return widget.guideReason(Date.now()) }
   readonly property color guideTone: guidance.pick !== "" ? widget.subColor(guidance.pick)
-    : guidance.rest.length > 0 ? Qt.lighter(Commons.Color.urgent, 1.35) : widget.gaugeColor(0.2)
+    : guidance.rest.length > 0 || guidance.blocked > 0 ? panel.caution : panel.foreground
   // Everyone who is not the pick, in one breath: who is next, and when each
   // sub that needs a rest is back.
   readonly property string guideAside: {
@@ -959,14 +936,14 @@ Panel {
     }
     if (g.next !== "") parts.push("then " + widget.subName(g.next))
     for (var i = 0; i < g.rest.length; i++)
-      parts.push(widget.subName(g.rest[i].id) + " back " + Qt.formatDateTime(new Date(g.rest[i].comeBackAt), "ddd h:mm AP"))
+      parts.push(widget.subName(g.rest[i].id) + (g.rest[i].spent ? " resets " : " on pace if idle by ") + Qt.formatDateTime(new Date(g.rest[i].comeBackAt), "ddd h:mm AP"))
     return parts.join("  ·  ")
   }
   readonly property var glowOptions: [
-    { id: "pace",  label: "Over pace",    note: "faster than the plan allows" },
-    { id: "burn",  label: "Burning now",  note: "tokens moved in the last 5 min" },
-    { id: "spent", label: "Budget spent", note: "brighter as the window fills" },
-    { id: "stop",  label: "Time to stop", note: "near today's share, or past it" },
+    { id: "pace",  label: "Over pace",    note: "using too fast" },
+    { id: "burn",  label: "Burning now",  note: "last 5 minutes" },
+    { id: "spent", label: "Budget spent", note: "by usage" },
+    { id: "stop",  label: "Time to stop", note: "daily share" },
     { id: "off",   label: "No glow",      note: "" }
   ]
   function glowLabel() {
@@ -1001,16 +978,18 @@ Panel {
     var amber = Qt.lighter(Commons.Color.urgent, 1.35)
     if (mode === "stop") {
       if (p.overDaily === true) return { strength: 1, color: Commons.Color.urgent, breathe: true }
-      var stopIn = Number(p.stopInMs)
+      var stopIn = Number(p.stopAtMs) - Date.now()
       if (!(stopIn > 0) || stopIn > 3600000) return dark
       return { strength: 0.45 + 0.55 * (1 - stopIn / 3600000), color: amber, breathe: false }
     }
     // pace: the same four stages the badge on the bar climbs through.
-    var stage = widget.paceStage(p.ratio, limit.percent)
+    var live = windowLive(limit, unknown)
+    if (!live || !live.over) return dark
+    var stage = live.ratio < 0 && !live.spent ? 1 : widget.paceStage(live.ratio, limit.percent)
     if (stage <= 0) return dark
     // Breathing means "you can still do something about this". A window that
     // is already spent out burns steady: there is nothing left to slow down.
-    return { strength: [0, 0.5, 0.75, 1, 1][stage], color: stage >= 2 ? Commons.Color.urgent : amber, breathe: stage === 3 }
+    return { strength: [0, 0.5, 0.75, 1, 1][stage], color: live.spent ? Commons.Color.urgent : panel.caution, breathe: stage === 3 }
   }
 
   // Every per-agent figure the service carries is named <agent><Suffix>, so a
@@ -1068,7 +1047,7 @@ Panel {
   }
   function hexState() {
     var s = svc
-    if (!s || !s.hexBoxConfigured) return "set Shared Ollama box URL in plugin settings to see the box"
+    if (!s || !s.hexBoxConfigured) return "Set the Ollama URL in plugin settings"
     if (!s.hexBoxOnline) return "box unreachable" + (s.hexBoxError !== "" ? ": " + plainText(s.hexBoxError, 60) : "")
     return ""
   }
@@ -1088,12 +1067,13 @@ Panel {
       if (!panel.showSessionWindows && isSessionWindow(rows[i].label)) continue
       out.push(rows[i])
     }
-    if (out.length === 0 && a === "agy" && rows.length > 0) return rows
+    if (a === "agy" && rows.length > 0 && (!out.length || (panel.svc && panel.svc.agyWeekly < 0))) return rows
     return out
   }
   // The window a card is ABOUT: the weekly one where there is one, otherwise
   // the monthly pool, otherwise whatever the provider offers first.
   function primaryWindow(a) {
+    if (a === "agy" && panel.widget) return panel.widget.primaryLimit(a)
     var rows = agentWindows(a)
     var i
     for (i = 0; i < rows.length; i++)
@@ -1107,7 +1087,7 @@ Panel {
     if (!limit || !panel.svc) return true
     if (panel.svc.limitsStale(sv(a, "LimitsMeasuredAt", 0), sv(a, "LimitsLive", true))) return true
     if (panel.svc.limitExpired(limit)) return true
-    return !(Number(limit.percent) >= 0)
+    return typeof limit.percent !== "number" || !isFinite(limit.percent) || limit.percent < 0
   }
   function windowShort(label) {
     var t = String(label || "")
@@ -1119,6 +1099,47 @@ Panel {
 
   // One setup option: geometric toggle pill or radio ring (never raw unicode
   // checkmarks), a label, a note, and a crisp click surface.
+  component MoveButton: Rectangle {
+    id: move
+    required property string lane
+    required property int step
+    Layout.preferredWidth: Style.space(30)
+    Layout.preferredHeight: Style.space(30)
+    property int position: panel.widget.presentSubs.indexOf(lane)
+    enabled: position >= 0 && position + step >= 0 && position + step < panel.widget.presentSubs.length
+    radius: Style.space(5)
+    color: hover.hovered || activeFocus ? Util.alpha(panel.heading, 0.24) : panel.faint
+    opacity: enabled ? 1 : 0.28
+    activeFocusOnTab: enabled
+    Accessible.role: Accessible.Button
+    Accessible.name: "Move " + panel.widget.subName(lane) + (step < 0 ? " up" : " down")
+    Accessible.onPressAction: activate()
+    function activate() { if (enabled) panel.widget.moveLane(lane, step) }
+    Keys.onReturnPressed: activate()
+    Keys.onSpacePressed: activate()
+    HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+    TapHandler { onTapped: move.activate() }
+    ToolTip.visible: hover.hovered
+    ToolTip.text: Accessible.name
+    ToolTip.delay: 350
+    Item {
+      anchors.centerIn: parent
+      width: Style.space(12); height: Style.space(10)
+      rotation: move.step > 0 ? 180 : 0
+      Repeater {
+        model: 2
+        delegate: Rectangle {
+          required property int index
+          width: Style.space(8); height: Style.space(2); radius: 1
+          anchors.centerIn: parent
+          anchors.horizontalCenterOffset: (index ? 1 : -1) * Style.spaceReal(2.5)
+          rotation: index ? 45 : -45
+          color: panel.foreground
+        }
+      }
+    }
+  }
+
   component SetupRow: Rectangle {
     id: srow
     property string mark: "☐"
@@ -1131,16 +1152,18 @@ Panel {
     readonly property bool isRadio: mark === "◉" || mark === "○"
     signal activated()
     Layout.fillWidth: true
-    implicitHeight: Style.space(30)
-    radius: Style.space(6)
-    color: srowHover.hovered ? Util.alpha(srow.on ? srow.tone : panel.foreground, 0.14)
-      : srow.on ? Util.alpha(srow.tone, 0.09) : Util.alpha(panel.foreground, 0.02)
-    border.width: 1
-    border.color: srow.on ? Util.alpha(srow.tone, 0.36)
-      : srowHover.hovered ? Util.alpha(panel.foreground, 0.16)
-      : Util.alpha(panel.foreground, 0.06)
-    Behavior on color { ColorAnimation { duration: 150 } }
-    Behavior on border.color { ColorAnimation { duration: 150 } }
+    implicitHeight: Style.space(34)
+    radius: Style.space(5)
+    color: srowHover.hovered || activeFocus ? Util.alpha(srow.tone, 0.14)
+      : srow.on ? Util.alpha(srow.tone, 0.055) : "transparent"
+    activeFocusOnTab: true
+    Accessible.role: isToggle ? Accessible.CheckBox : isRadio ? Accessible.RadioButton : Accessible.Button
+    Accessible.name: label
+    Accessible.checked: on
+    Accessible.onPressAction: activated()
+    Keys.onSpacePressed: activated()
+    Keys.onReturnPressed: activated()
+    Behavior on color { ColorAnimation { duration: 110 } }
     HoverHandler { id: srowHover }
     RowLayout {
       anchors.fill: parent
@@ -1195,8 +1218,8 @@ Panel {
         Layout.preferredWidth: Style.space(14)
       }
 
-      Body { text: srow.label; color: srow.tone; font.bold: srow.on; Layout.fillWidth: true }
-      Caption { text: srow.note; color: srow.noteUrgent ? Commons.Color.urgent : panel.dim }
+      Body { text: srow.label; color: srow.tone; font.bold: srow.on; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+      Caption { text: srow.note; Layout.maximumWidth: srow.width * 0.50; color: srow.noteUrgent ? panel.caution : panel.dim }
     }
     MouseArea {
       anchors.fill: parent
@@ -1213,13 +1236,8 @@ Panel {
     visible: text !== ""
     implicitWidth: pillText.implicitWidth + Style.space(14)
     implicitHeight: pillText.implicitHeight + Style.space(5)
-    radius: height / 2
-    gradient: Gradient {
-      GradientStop { position: 0.0; color: Util.alpha(pill.tone, 0.24) }
-      GradientStop { position: 1.0; color: Util.alpha(pill.tone, 0.11) }
-    }
-    border.width: 1
-    border.color: Util.alpha(pill.tone, 0.65)
+    radius: Style.space(4)
+    color: Util.alpha(pill.tone, 0.12)
     Text {
       id: pillText
       anchors.centerIn: parent
@@ -1579,6 +1597,7 @@ Panel {
     property color tone: panel.foreground
     spacing: 0
     Layout.fillWidth: true
+    Layout.preferredWidth: 1
     Counter {
       target: mini.value
       format: panel.widget.compact
@@ -1663,12 +1682,26 @@ Panel {
     // No tick here: a fresh array every second made the Repeater below tear
     // down and rebuild every window row once a second. The rows read the tick
     // themselves for their countdowns.
-    readonly property var windows: panel.agentWindows(agent)
+    // The main comparison already displays its quota and clock. Reserve the
+    // list for additional limits, retaining the primary when it is unreadable.
+    readonly property var windows: {
+      var rows = panel.agentWindows(agent)
+      if (!primary || primaryUnknown || !primary.pace || !(Number(primary.pace.windowMs) > 0)) return rows
+      return rows.filter(function(row) { return row.label !== card.primary.label })
+    }
     readonly property var primary: panel.primaryWindow(agent)
     readonly property bool primaryUnknown: panel.windowUnknown(agent, primary)
     readonly property var pace: primary && primary.pace && !primaryUnknown ? primary.pace : null
-    readonly property var verdict: panel.paceVerdict(primary, primaryUnknown)
-    readonly property var sentence: panel.paceText(primary, primaryUnknown)
+    readonly property bool uncertain: !!live && panel.widget.snapshotOutrun(agent)
+    readonly property var verdict: uncertain && !live.over && live.banked < 0.01
+      ? {word: "SNAPSHOT", color: panel.dim} : panel.paceVerdict(primary, primaryUnknown, live)
+    readonly property var sentence: {
+      if (uncertain && live && !live.over && live.banked < 0.01)
+        return {text: "Usage changed since the last reading", urgent: false}
+      var summary = panel.paceText(primary, primaryUnknown, live)
+      if (uncertain && summary.text) summary.text = "Estimate  ·  " + summary.text
+      return summary
+    }
     // Budget leads when there is a budget to lead with; a subscription whose
     // quota is unknown falls back to tokens rather than printing a dash at
     // display size.
@@ -1694,7 +1727,13 @@ Panel {
     readonly property var planChange: agent === "grok" ? panel.sv("grok", "PlanChange", ({})) : ({})
     readonly property var glow: panel.glowFor(agent, primary, primaryUnknown)
     // Where this sub stands this second, and whether it is the one to use.
-    readonly property var live: { void panel.tick; return panel.widget.liveFor(agent, Date.now()) }
+    readonly property var live: {
+      void panel.tick
+      if (primaryUnknown || !primary) return null
+      var main = panel.widget.primaryLimit(agent)
+      return main && primary.label === main.label ? panel.widget.liveFor(agent, Date.now())
+        : panel.windowLive(primary, primaryUnknown)
+    }
     readonly property bool isPick: panel.guideShown && panel.guidance.pick === agent
     readonly property bool lit: visible && Number(glow.strength) > 0
     readonly property var trust: {
@@ -1712,15 +1751,11 @@ Panel {
     Layout.preferredWidth: visible ? 1 : 0
     Layout.minimumWidth: 0
     implicitHeight: visible ? body.implicitHeight + Style.space(panel.tight(26, 22, 20)) : 0
-    radius: Style.cornerRadius
-    gradient: Gradient {
-      GradientStop { position: 0.0; color: Util.alpha(card.accent, 0.11) }
-      GradientStop { position: 0.30; color: Util.alpha(card.accent, 0.045) }
-      GradientStop { position: 1.0; color: Util.alpha(card.accent, 0.022) }
-    }
+    radius: Style.space(12)
+    color: card.isPick ? Util.alpha(card.accent, 0.07) : panel.surface
     border.width: 1
-    border.color: card.lit ? Util.alpha(card.glow.color, 0.55 + 0.45 * Number(card.glow.strength))
-      : Util.alpha(card.sentence.urgent ? Commons.Color.urgent : card.accent, card.sentence.urgent ? 0.65 : 0.34)
+    border.color: card.lit ? Util.alpha(card.glow.color, 0.45 + 0.45 * Number(card.glow.strength))
+      : card.isPick ? Util.alpha(card.accent, 0.65) : panel.faint
     opacity: panel.reveal
     transform: Translate { y: (1 - panel.reveal) * 12 }
 
@@ -1729,26 +1764,6 @@ Panel {
       strength: card.visible ? Number(card.glow.strength) : 0
       breathe: card.glow.breathe === true
       corner: card.radius
-    }
-
-    // A tapered luminous crown along the top edge: which card is which, from
-    // across the room, brightening dynamically with live burn.
-    Rectangle {
-      anchors.top: parent.top
-      anchors.horizontalCenter: parent.horizontalCenter
-      width: parent.width - Style.space(12)
-      height: 2
-      radius: 1
-      gradient: Gradient {
-        orientation: Gradient.Horizontal
-        GradientStop { position: 0.0; color: "transparent" }
-        GradientStop { position: 0.18; color: card.accent }
-        GradientStop { position: 0.82; color: card.accent }
-        GradientStop { position: 1.0; color: "transparent" }
-      }
-      opacity: 0.48 + 0.52 * (card.agent === "hex" && panel.hasHexGpu
-        ? Math.min(1, Number(panel.svc.hexGpu.busyPct || 0) / 100)
-        : Math.min(1, panel.rateNow(card.agent) / Math.max(1, panel.rateHour(card.agent) * 2 + 1)))
     }
 
     ColumnLayout {
@@ -1791,7 +1806,7 @@ Panel {
           }
         }
         Text {
-          text: panel.agentName(card.agent).toUpperCase()
+          text: panel.agentName(card.agent)
           textFormat: Text.PlainText
           color: card.accent
           font.family: panel.fontFamily
@@ -1810,7 +1825,8 @@ Panel {
           elide: Text.ElideMiddle
         }
         Item { visible: !(card.account !== "" && panel.cardsWrapped); Layout.fillWidth: true }
-        Pill { text: card.verdict.word; tone: card.verdict.color }
+        Pill { text: card.isPick ? (panel.guidance.urgent ? "USE NOW" : "PICK") : card.verdict.word
+               tone: card.isPick ? card.accent : card.verdict.color }
       }
 
       // ── who is signed in ───────────────────────────────────────────────
@@ -1821,73 +1837,6 @@ Panel {
         Layout.fillWidth: true
         text: card.account
         elide: Text.ElideMiddle
-      }
-
-      // ── what to do about it ────────────────────────────────────────────
-      // Banked when ahead, a way back when behind, never both. Fred: "how much
-      // you have banked real time always if you are ahead, not shown if behind"
-      // and "a timer that shows when you can come back". It reads the clock
-      // every second, so a sub left alone visibly earns its budget back.
-      Rectangle {
-        id: standing
-        visible: card.live !== null
-        Layout.fillWidth: true
-        implicitHeight: Style.space(panel.cardsWrapped ? 24 : panel.tight(32, 30, 28))
-        radius: Style.space(6)
-        readonly property bool behind: card.live !== null && (card.live.spent || card.live.over)
-        // Tokens are leaving right now, so the clocks are held at the last
-        // measurement instead of running on a percentage that is going stale.
-        readonly property bool held: card.live !== null && panel.widget.subBurning(card.agent)
-        readonly property bool rough: panel.widget.snapshotOutrun(card.agent)
-        readonly property bool ahead: card.live !== null && !behind && card.live.banked >= 0.01
-        readonly property color tone: behind ? (card.live.spent || card.live.behind > 0.05 ? Commons.Color.urgent : Qt.lighter(Commons.Color.urgent, 1.35))
-          : ahead ? panel.widget.gaugeColor(0.2) : panel.foreground
-        gradient: Gradient {
-          orientation: Gradient.Horizontal
-          GradientStop { position: 0.0; color: Util.alpha(standing.tone, 0.16) }
-          GradientStop { position: 1.0; color: Util.alpha(standing.tone, 0.05) }
-        }
-        border.width: 1
-        border.color: Util.alpha(tone, card.isPick ? 0.9 : 0.36)
-        RowLayout {
-          anchors.fill: parent
-          anchors.leftMargin: Style.space(10)
-          anchors.rightMargin: Style.space(8)
-          spacing: Style.space(8)
-          Text {
-            textFormat: Text.PlainText
-            color: standing.tone
-            font.family: panel.fontFamily
-            font.pixelSize: Style.font.body
-            font.bold: true
-            elide: Text.ElideRight
-            Layout.minimumWidth: 0
-            text: !card.live ? ""
-              : card.live.spent ? "BACK AT THE RESET"
-              : standing.behind ? "COME BACK IN " + panel.widget.clockSpan(card.live.comeBackMs)
-              : standing.ahead ? "BANKED " + (standing.rough ? "~" : "") + Math.round(card.live.banked * 100) + "%"
-              : "ON PACE"
-          }
-          Caption {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            text: !card.live ? ""
-              : card.live.spent ? Qt.formatDateTime(new Date(card.live.comeBackAt), "ddd h:mm AP") + "  ·  in " + panel.widget.clockSpan(card.live.comeBackMs)
-              // The come-back time assumes no further burn. Said out loud,
-              // because read while still working it is wrong within minutes.
-              // The condition leads, because it is what gets cut last on a
-              // narrow card and it is the part that keeps the promise honest.
-              : standing.behind ? "if you stop  ·  " + Qt.formatDateTime(new Date(card.live.comeBackAt), "ddd h:mm AP")
-                  + "  ·  " + Math.max(1, Math.round(card.live.behind * 100)) + "% over"
-              // Banked time climbs a second every second while the sub is left
-              // alone, so it is printed as a clock: that is what "it slowly comes
-              // back to budget" looks like.
-              : standing.ahead ? panel.widget.clockSpan(card.live.bankedMs) + " ahead"
-                  + (standing.rough ? "  ·  used since it was measured" : standing.held ? "  ·  holds while you burn" : "")
-              : "spend evenly and it lasts"
-          }
-          Pill { visible: card.isPick; text: panel.guidance.urgent ? "USE NOW" : "USE NEXT"; tone: card.accent }
-        }
       }
 
       // ── the 5-hour window, only while it is the one that bites ─────────
@@ -1906,7 +1855,7 @@ Panel {
         readonly property var row: heat && heat.hot ? panel.widget.sessionLimit(card.agent) : null
         readonly property var v: {
           var pv = panel.paceVerdict(row, row === null)
-          if (row === null || pv.word === "OVER" || pv.word === "WAY OVER") return pv
+          if (row === null || pv.word === "ABOVE PACE") return pv
           return { word: heat.spent ? "SPENT" : "RUNNING DRY", color: Commons.Color.urgent }
         }
         readonly property color tone: heat && (heat.spent || heat.used >= 0.9) ? Commons.Color.urgent : Qt.lighter(Commons.Color.urgent, 1.35)
@@ -1975,17 +1924,30 @@ Panel {
         implicitHeight: heroRow.implicitHeight
         RowLayout {
           id: heroRow
+          // Quota figures never count up through fake readings on open.
+          Text {
+            visible: card.budgetHero
+            text: (card.budgetHero && card.primary)
+              ? Math.max(0, 100 - Math.round(Number(card.primary.percent) * 100)) + "%" : ""
+            color: card.live && card.live.spent ? Commons.Color.urgent : panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: panel.cardsWrapped ? Style.font.display : Style.font.displayLarge
+            font.bold: true
+            textFormat: Text.PlainText
+          }
           anchors.left: parent.left
           anchors.right: parent.right
           spacing: Style.space(10)
           Counter {
+            id: heroValue
+            visible: !card.budgetHero
             target: card.agent === "hex"
               ? (panel.hasHexGpu && Number(panel.svc.hexGpu.vramUsedGb || 0) > 0
                   ? Number(panel.svc.hexGpu.vramUsedGb) : Number(panel.sv("hex", "ResidentGb", 0)))
-              : (card.budgetHero && card.primary) ? Number(card.primary.percent) * 100 : card.total
+              : card.total
             format: card.agent === "hex" ? function(v) { return Math.round(v) + " GB" }
-              : (card.budgetHero && card.primary) ? function(v) { return Math.round(v) + "%" } : panel.widget.compact
-            color: (card.budgetHero && card.primary) ? (card.verdict.word !== "" ? card.verdict.color : card.accent) : card.accent
+              : panel.widget.compact
+            color: card.accent
             font.pixelSize: panel.cardsWrapped ? Style.font.display : Style.font.displayLarge
             font.bold: true
           }
@@ -2008,15 +1970,17 @@ Panel {
                         + panel.hexWarmCount + " Ollama warm (" + Math.round(Number(panel.sv("hex", "ResidentGb", 0))) + " GB)"
                       : "resident now  ·  " + panel.hexWarmCount + " warm of " + panel.sv("hex", "Installed", 0) + " installed")
                   : (card.budgetHero && card.primary)
-                  ? "of " + panel.windowShort(card.primary.label) + " budget spent"
+                  ? panel.windowShort(card.primary.label) + " left"
                   : "tokens  ·  last " + panel.widget.windowLabel(panel.windowMinutes)
               }
               Caption {
                 // Lives on line 1 so line 2 gets full width to the card edge and
                 // never clips the reset countdown on narrow cards.
-                visible: card.agent !== "hex"
-                text: "⇄ " + (panel.heroMode === "budget" ? "tokens" : "budget")
-                color: heroFlip.containsMouse ? panel.foreground : panel.dim
+                visible: card.budgetHero && !!card.live && !card.live.spent
+                text: panel.allowanceText(card.live)
+                color: card.accent
+                font.bold: true
+                font.pixelSize: Style.font.body
               }
             }
             Caption {
@@ -2065,9 +2029,45 @@ Panel {
           id: heroFlip
           anchors.fill: parent
           hoverEnabled: true
-          enabled: card.agent !== "hex"
+          enabled: !!card.primary && !card.primaryUnknown
           cursorShape: Qt.PointingHandCursor
+          ToolTip.visible: containsMouse
+          ToolTip.text: panel.heroMode === "budget" ? "Show tokens" : "Show remaining budget"
+          ToolTip.delay: 300
           onClicked: panel.widget.setHeroMode(panel.heroMode === "budget" ? "tokens" : "budget")
+        }
+      }
+
+      // Compare like percentages on the same baseline, even in token mode.
+      Rectangle {
+        id: standing
+        visible: !!card.live
+        Layout.fillWidth: true
+        implicitHeight: Style.space(panel.cardsWrapped ? 24 : panel.tight(32, 30, 28))
+        color: Util.alpha(card.verdict.color, 0.08)
+        radius: Style.space(5)
+        RowLayout {
+          anchors.fill: parent
+          anchors.leftMargin: Style.space(8)
+          anchors.rightMargin: Style.space(8)
+          spacing: Style.space(6)
+          Body {
+            text: card.live ? Math.round(card.live.used * 100) + "% used" : ""
+            font.bold: true
+            color: card.verdict.color
+          }
+          BudgetGauge {
+            fraction: card.live ? card.live.used : 0
+            elapsed: card.live ? card.live.elapsed : -1
+            accent: card.verdict.color
+            implicitHeight: Style.space(7)
+            Layout.minimumWidth: 0
+          }
+          Body {
+            text: card.live ? panel.shareText(card.live.elapsed) + " elapsed" : ""
+            elide: Text.ElideRight
+            Layout.minimumWidth: 0
+          }
         }
       }
 
@@ -2097,29 +2097,30 @@ Panel {
             Caption {
               Layout.fillWidth: true
               font.bold: true
-              text: card.primary ? "BURNDOWN  ·  " + String(card.primary.label).toUpperCase() : ""
+              text: !card.primary ? "" : panel.cardsWrapped ? panel.windowShort(card.primary.label).toUpperCase()
+                : "BURNDOWN  ·  " + String(card.primary.label).toUpperCase()
             }
-            Caption { text: "╌ even pace"; visible: card.pace !== null }
+            Caption { text: "even pace"; visible: card.pace !== null }
           }
           Burndown {
             visible: card.pace !== null
             series: card.pace ? (card.pace.series || []) : []
-            elapsed: card.pace ? Number(card.pace.elapsed) : -1
+            elapsed: card.live ? card.live.elapsed : -1
             percent: card.primary && !card.primaryUnknown ? Number(card.primary.percent) : -1
             projected: card.pace && Number(card.pace.ratePerHour) > 0.00005 ? Number(card.pace.projected) : -1
             tone: card.verdict.word !== "" ? card.verdict.color : card.accent
             // A week reads best as a day and an hour, a month as a date.
             readonly property string axisFormat: card.pace && Number(card.pace.windowMs) > 8 * 86400000 ? "MMM d" : "ddd h AP"
-            endText: card.pace && Number(card.pace.resetsMs) > 0
-              ? "reset " + Qt.formatDateTime(new Date(Number(card.pace.resetsMs)), axisFormat) : ""
+            endText: card.live ? "reset " + Qt.formatDateTime(new Date(card.live.resetsMs), axisFormat) : ""
           }
           Body {
             visible: card.sentence.text !== ""
             Layout.fillWidth: true
             text: card.sentence.text
-            color: card.sentence.urgent ? Commons.Color.urgent : panel.foreground
+            Layout.minimumHeight: panel.cardsWrapped ? 0 : Math.ceil(font.pixelSize * 2.9)
+            color: card.sentence.urgent ? card.verdict.color : panel.foreground
             wrapMode: Text.WordWrap
-            maximumLineCount: panel.cardsWrapped ? 2 : 0
+            maximumLineCount: panel.cardsWrapped ? 2 : 4
             elide: panel.cardsWrapped ? Text.ElideRight : Text.ElideNone
           }
         }
@@ -2141,7 +2142,7 @@ Panel {
             Layout.fillWidth: true
             implicitHeight: panel.cardsWrapped
               ? Math.min(windowsList.implicitHeight, Style.space(52))
-              : windowsList.implicitHeight
+              : Math.min(windowsList.implicitHeight, Style.space(panel.tight(145, 112, 85)))
             contentWidth: width
             contentHeight: windowsList.implicitHeight
             flickableDirection: Flickable.VerticalFlick
@@ -2158,15 +2159,16 @@ Panel {
                   id: win
                   required property var modelData
                   readonly property bool unknown: panel.windowUnknown(card.agent, modelData)
-                  readonly property var v: panel.paceVerdict(modelData, unknown)
+                  readonly property var reading: panel.windowLive(modelData, unknown)
+                  readonly property var v: panel.paceVerdict(modelData, unknown, reading)
                   Layout.fillWidth: true
                   spacing: 2
                   RowLayout {
                     Layout.fillWidth: true
                     spacing: Style.space(6)
-                    Body { text: modelData.label; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                    Body { text: panel.cardsWrapped ? panel.windowShort(modelData.label) : modelData.label; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                     Caption {
-                      text: { void panel.tick; return win.unknown ? "awaiting refresh" : String(modelData.resetsAt || "") === "" ? "untouched" : "resets " + panel.untilText(modelData.resetsAt) }
+                      text: { void panel.tick; return win.unknown ? "awaiting refresh" : String(modelData.resetsAt || "") === "" ? "untouched" : (panel.cardsWrapped ? "" : "resets ") + panel.untilText(modelData.resetsAt) }
                     }
                     Body {
                       text: win.unknown ? "--" : Math.round(Number(modelData.percent) * 100) + "%"
@@ -2179,7 +2181,7 @@ Panel {
                   BudgetGauge {
                     implicitHeight: Style.space(7)
                     fraction: win.unknown ? 0 : Number(modelData.percent)
-                    elapsed: win.unknown || !modelData.pace ? -1 : Number(modelData.pace.elapsed)
+                    elapsed: win.reading ? win.reading.elapsed : -1
                     accent: win.unknown ? panel.dim : (win.v.word !== "" ? win.v.color : card.accent)
                   }
                 }
@@ -2192,7 +2194,7 @@ Panel {
             text: card.trust.text
             color: card.trust.urgent === true ? Commons.Color.urgent : panel.dim
             wrapMode: Text.WordWrap
-            maximumLineCount: panel.cardsWrapped ? 2 : 0
+            maximumLineCount: panel.cardsWrapped ? 2 : 2147483647
             elide: panel.cardsWrapped ? Text.ElideRight : Text.ElideNone
           }
         }
@@ -2232,9 +2234,10 @@ Panel {
           RowLayout {
             visible: card.active && card.agent !== "hex"
             Layout.fillWidth: true
-            Caption { Layout.fillWidth: true; font.bold: true; text: "BURN  ·  TOKENS / MIN" }
+            Caption { Layout.fillWidth: true; font.bold: true; text: panel.cardsWrapped ? "TOKENS / MIN" : "BURN  ·  TOKENS / MIN" }
             Caption {
-              text: "peak " + panel.widget.compact(panel.sv(card.agent, "Peak", 0)) + " at " + panel.clockText(panel.sv(card.agent, "PeakAt", 0))
+              text: "peak " + panel.widget.compact(panel.sv(card.agent, "Peak", 0))
+                + (!panel.cardsWrapped && panel.sv(card.agent, "PeakAt", 0) > 0 ? " at " + panel.clockText(panel.sv(card.agent, "PeakAt", 0)) : "")
             }
           }
           // ── hex: what the box held, whoever asked ──────────────────────
@@ -2242,7 +2245,7 @@ Panel {
             visible: card.agent === "hex"
             Layout.fillWidth: true
             font.bold: true
-            text: panel.hasHexGpu ? "BOX GPU  ·  MEMORY & COMPUTE  ·  ALL CLIENTS" : "BOX MEMORY  ·  GB RESIDENT OVER TIME  ·  ALL CLIENTS"
+            text: panel.cardsWrapped ? (panel.hasHexGpu ? "GPU  /  ALL CLIENTS" : "RESIDENT MEMORY") : panel.hasHexGpu ? "BOX GPU  ·  MEMORY & COMPUTE  ·  ALL CLIENTS" : "BOX MEMORY  ·  GB RESIDENT OVER TIME  ·  ALL CLIENTS"
           }
           RowLayout {
             visible: card.agent === "hex"
@@ -2294,7 +2297,7 @@ Panel {
 
           RowLayout {
             Layout.fillWidth: true
-            Caption { Layout.fillWidth: true; Layout.minimumWidth: 0; font.bold: true; text: card.agent === "hex" ? (card.hexAll ? "TOKENS  ·  ALL CLIENTS" : "TOKENS FROM THIS MACHINE ONLY") : "TOKEN MIX" }
+            Caption { Layout.fillWidth: true; Layout.minimumWidth: 0; font.bold: true; text: card.agent === "hex" ? (panel.cardsWrapped ? (card.hexAll ? "ALL" : "LOCAL") : card.hexAll ? "TOKENS  ·  ALL CLIENTS" : "TOKENS FROM THIS MACHINE ONLY") : "TOKEN MIX" }
             Caption {
               Layout.minimumWidth: 0
               text: card.agent === "hex"
@@ -2302,6 +2305,7 @@ Panel {
                   + (card.hexAll && panel.svc.hexAll.errors > 0 ? " (" + panel.svc.hexAll.errors + " failed)" : "")
                   + ((card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))) > 0
                       ? "  ·  " + Number(card.hexAll ? panel.svc.hexAll.tokPerSec : Number(panel.sv("hex", "TokPerSec", 0))).toFixed(0) + " tok/s" : "")
+                : panel.cardsWrapped ? Math.round(panel.cacheShare(card.split) * 100) + "% cached"
                 : "cache read " + panel.widget.compact(card.split.cacheRead || 0) + "  ·  "
                 + Math.round(panel.cacheShare(card.split) * 100) + "% of input"
               color: card.accent
@@ -2337,8 +2341,8 @@ Panel {
           Caption {
             Layout.fillWidth: true
             text: "in " + panel.widget.compact(card.split.input || 0)
-              + (card.agent === "hex" ? "" : "  ·  cache-write " + panel.widget.compact(card.split.cacheWrite || 0))
-              + "  ·  out " + panel.widget.compact(card.split.output || 0)
+              + (card.agent === "hex" ? "" : (panel.cardsWrapped ? "  write " : "  ·  cache-write ") + panel.widget.compact(card.split.cacheWrite || 0))
+              + (panel.cardsWrapped ? "  out " : "  ·  out ") + panel.widget.compact(card.split.output || 0)
           }
         }
       }
@@ -2379,7 +2383,7 @@ Panel {
         Layout.fillWidth: true
         implicitHeight: panel.cardsWrapped
           ? Math.min(modelsList.implicitHeight, Style.space(36))
-          : modelsList.implicitHeight
+          : Math.min(modelsList.implicitHeight, Style.space(84))
         contentWidth: width
         contentHeight: modelsList.implicitHeight
         flickableDirection: Flickable.VerticalFlick
@@ -2391,7 +2395,7 @@ Panel {
           width: modelsScroll.width
           spacing: Style.space(panel.cardsWrapped ? 2 : panel.tight(4, 3, 2))
           Repeater {
-            model: card.active || card.agent === "hex" ? card.models.slice(0, 4) : []
+            model: card.active || card.agent === "hex" ? card.models : []
             delegate: RowLayout {
               required property var modelData
               readonly property real share: card.modelTotal > 0 ? modelData.tokens / card.modelTotal : 0
@@ -2427,7 +2431,7 @@ Panel {
         Layout.fillWidth: true
         implicitHeight: panel.cardsWrapped
           ? Math.min(clientsList.implicitHeight, Style.space(36))
-          : clientsList.implicitHeight
+          : Math.min(clientsList.implicitHeight, Style.space(84))
         contentWidth: width
         contentHeight: clientsList.implicitHeight
         flickableDirection: Flickable.VerticalFlick
@@ -2439,7 +2443,7 @@ Panel {
           width: clientsScroll.width
           spacing: Style.space(panel.cardsWrapped ? 2 : panel.tight(4, 3, 2))
           Repeater {
-            model: card.hexAll ? panel.sortedModels(panel.hexAllTable("byClient")).slice(0, 4) : []
+            model: card.hexAll ? panel.sortedModels(panel.hexAllTable("byClient")) : []
             delegate: RowLayout {
               required property var modelData
               readonly property real share: card.total > 0 ? modelData.tokens / card.total : 0
@@ -2526,7 +2530,7 @@ Panel {
     // keyboard-enter pressed set and then delivered the release to it.
     WlrLayershell.keyboardFocus: panel.opened ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     contentWidth: panel.mode === "setup"
-      ? fittedContentWidth(Style.space(1040))
+      ? fittedContentWidth(Style.space(1180))
       : fittedContentWidth(panel.panelWidth)
     // Never a Flickable in here: the cap is the screen, and everything below
     // is sized to fit inside it.
@@ -2584,7 +2588,7 @@ Panel {
           Layout.fillWidth: true
           spacing: Style.space(10)
           Text {
-            text: "SETUP"
+            text: "Burn Bar  /  Setup"
             textFormat: Text.PlainText
             color: panel.foreground
             font.family: panel.fontFamily
@@ -2597,9 +2601,9 @@ Panel {
             text: "v" + panel.pluginVersion
             tone: panel.widget.claudeHot
           }
-          Caption { Layout.fillWidth: true; text: "everything Burn Bar can show, and how" }
+          Caption { Layout.fillWidth: true; text: "Changes apply immediately" }
           Button {
-            text: "Back to the cockpit"
+            text: "Done"
             onClicked: panel.mode = "cockpit"
           }
         }
@@ -2617,7 +2621,7 @@ Panel {
             Layout.preferredWidth: 1
             implicitHeight: setupCol1.implicitHeight + Style.space(18)
             radius: Style.space(8)
-            color: Util.alpha(panel.foreground, 0.024)
+            color: panel.surface
             border.width: 1
             border.color: Util.alpha(panel.foreground, 0.08)
             ColumnLayout {
@@ -2629,31 +2633,44 @@ Panel {
               spacing: Style.space(4)
               PanelSectionHeader {
                 Layout.fillWidth: true
-                text: "SUBSCRIPTIONS  ·  TICK ANY"
+                text: "SUBSCRIPTIONS  /  DISPLAY ORDER"
                 foreground: panel.foreground
                 fontFamily: panel.fontFamily
               }
               Repeater {
                 model: panel.viewOptions()
-                delegate: SetupRow {
+                delegate: RowLayout {
+                  id: line
                   required property var modelData
+                  readonly property bool movable: modelData.id !== "" && modelData.id !== "local"
                   readonly property string liveNote: modelData.id === "" || modelData.id === "local" ? "" : panel.paceNote(modelData.id)
-                  mark: modelData.current ? "☑" : "☐"
-                  on: modelData.current
-                  label: modelData.label
-                  note: liveNote
-                  tone: modelData.accent
-                  noteUrgent: /^rest|^spent/.test(liveNote)
-                  onActivated: panel.chooseView(modelData.id)
+                  Layout.fillWidth: true
+                  spacing: Style.space(4)
+                  SetupRow {
+                    mark: line.modelData.id === "" ? "+" : line.modelData.current ? "☑" : "☐"
+                    enabled: line.modelData.id !== "" || !line.modelData.current
+                    on: line.modelData.current
+                    label: line.modelData.id !== "" ? line.modelData.label : line.modelData.current ? "All lanes shown" : "Show all lanes"
+                    note: line.liveNote
+                    tone: line.modelData.accent
+                    noteUrgent: /^(above|spent)/.test(line.liveNote)
+                    onActivated: panel.chooseView(line.modelData.id)
+                  }
+                  MoveButton { visible: line.movable; lane: line.modelData.id; step: -1 }
+                  MoveButton { visible: line.movable; lane: line.modelData.id; step: 1 }
                 }
               }
               Caption {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 elide: Text.ElideNone
-                text: "A ticked subscription gets a card in the cockpit and a lane on the bar. Unticked, it has neither."
+                text: "Up moves left. Hidden lanes keep their place."
               }
-
+              Button {
+                text: "Restore default order"
+                enabled: panel.widget.setting("laneOrder", "") !== ""
+                onClicked: panel.widget.persist({ laneOrder: "" })
+              }
               PanelSectionHeader {
                 Layout.fillWidth: true
                 text: "WARNINGS"
@@ -2679,7 +2696,7 @@ Panel {
             Layout.preferredWidth: 1
             implicitHeight: setupCol2.implicitHeight + Style.space(18)
             radius: Style.space(8)
-            color: Util.alpha(panel.foreground, 0.024)
+            color: panel.surface
             border.width: 1
             border.color: Util.alpha(panel.foreground, 0.08)
             ColumnLayout {
@@ -2699,7 +2716,7 @@ Panel {
                 mark: panel.heroMode === "budget" ? "◉" : "○"
                 on: panel.heroMode === "budget"
                 label: "Budget"
-                note: "how much is spent, and will it last"
+                note: "remaining and pace"
                 onActivated: panel.widget.setHeroMode("budget")
               }
               SetupRow {
@@ -2712,7 +2729,7 @@ Panel {
 
               PanelSectionHeader {
                 Layout.fillWidth: true
-                text: "CARD GLOW  ·  WHAT LIGHTS A CARD UP"
+                text: "GLOW WHEN"
                 foreground: panel.foreground
                 fontFamily: panel.fontFamily
               }
@@ -2738,7 +2755,7 @@ Panel {
                 mark: panel.showSessionWindows ? "☑" : "☐"
                 on: panel.showSessionWindows
                 label: "5-hour windows"
-                note: panel.showSessionWindows ? "always" : "only when Claude's bites"
+                note: panel.showSessionWindows ? "always" : "only when at risk"
                 onActivated: panel.widget.toggleSessionWindows()
               }
 
@@ -2800,7 +2817,7 @@ Panel {
             Layout.preferredWidth: 1
             implicitHeight: setupCol3.implicitHeight + Style.space(18)
             radius: Style.space(8)
-            color: Util.alpha(panel.foreground, 0.024)
+            color: panel.surface
             border.width: 1
             border.color: Util.alpha(panel.foreground, 0.08)
             ColumnLayout {
@@ -2812,7 +2829,7 @@ Panel {
               spacing: Style.space(4)
               PanelSectionHeader {
                 Layout.fillWidth: true
-                text: "THE STRIP ON THE BAR"
+                text: "BAR DISPLAY"
                 foreground: panel.foreground
                 fontFamily: panel.fontFamily
               }
@@ -2820,42 +2837,42 @@ Panel {
                 mark: panel.widget.flames ? "☑" : "☐"
                 on: panel.widget.flames
                 label: "Pace flames"
-                note: "one flame per pace state instead of the strip"
+                note: "group by pace"
                 onActivated: panel.widget.persist({ look: panel.widget.flames ? "strip" : "flames" })
               }
               SetupRow {
                 mark: panel.optOn("showGauges", true) ? "☑" : "☐"
                 on: panel.optOn("showGauges", true)
                 label: "Quota gauges"
-                note: "a fuel gauge per subscription"
+                note: "usage vs time"
                 onActivated: panel.flip("showGauges", true)
               }
               SetupRow {
                 mark: panel.optOn("advice", true) ? "☑" : "☐"
                 on: panel.optOn("advice", true)
                 label: "Suggest a sub"
-                note: "when nothing is over pace"
+                note: "when on pace"
                 onActivated: panel.flip("advice", true)
               }
               SetupRow {
                 mark: panel.optOn("showAccounts", true) ? "☑" : "☐"
                 on: panel.optOn("showAccounts", true)
                 label: "Account names"
-                note: "who each sub is signed in as"
+                note: "show login"
                 onActivated: panel.flip("showAccounts", true)
               }
               SetupRow {
                 mark: panel.optOn("showLocal", true) ? "☑" : "☐"
                 on: panel.optOn("showLocal", true)
                 label: "Local GPU lane"
-                note: "when this machine has one"
+                note: "if available"
                 onActivated: panel.flip("showLocal", true)
               }
               SetupRow {
                 mark: panel.optOn("stretch", false) ? "☑" : "☐"
                 on: panel.optOn("stretch", false)
-                label: "Fill the room beside it"
-                note: "off = a fixed size"
+                label: "Expand strip"
+                note: "use free space"
                 onActivated: panel.flip("stretch", false)
               }
               SetupRow {
@@ -2875,15 +2892,15 @@ Panel {
               SetupRow {
                 mark: panel.optOn("themeColors", true) ? "☑" : "☐"
                 on: panel.optOn("themeColors", true)
-                label: "Follow theme colours"
-                note: "else the built-in ramp"
+                label: "Theme colours"
+                note: "match desktop"
                 onActivated: panel.flip("themeColors", true)
               }
               Caption {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 elide: Text.ElideNone
-                text: "Widths, refresh intervals and the Ollama address are numbers, and live with the rest of the bar's settings in the shell."
+                text: "Set width, refresh intervals and server addresses in the shell settings."
               }
             }
           }
@@ -2902,7 +2919,7 @@ Panel {
         // ── hero ─────────────────────────────────────────────────────────────
         PanelHero {
           Layout.fillWidth: true
-          title: ""
+          title: "Burn Bar"
           // "burned", not "billed": this figure deliberately leaves cache
           // reads out, and those are billed too, at a lower rate.
           meta: "frontier tokens burned · last " + panel.widget.windowLabel(panel.windowMinutes) + "  ·  "
@@ -2946,24 +2963,15 @@ Panel {
                 panel.showZcode ? panel.svc.zcodeLastAt : 0,
                 panel.showAgy ? panel.svc.agyLastAt : 0))
             : ""
-          foreground: panel.widget.claudeHot
+          foreground: panel.foreground
           fontFamily: panel.fontFamily
           iconComponent: Component {
             Item {
-              implicitWidth: Style.space(112)
-              implicitHeight: Style.space(34)
+              implicitWidth: totalRow.implicitWidth
+              implicitHeight: totalRow.implicitHeight
               RowLayout {
-                anchors.fill: parent
+                id: totalRow
                 spacing: Style.space(6)
-                Text {
-                  text: "󰈸"
-                  textFormat: Text.PlainText
-                  color: panel.widget.claudeHot
-                  font.family: panel.fontFamily
-                  font.pixelSize: Style.font.display
-                  // The flame flickers with live burn, like the bar.
-                  opacity: 0.75 + 0.25 * Math.sin(panel.widget.emberPhase * 2)
-                }
                 Counter {
                   target: panel.svc
                     ? (panel.showClaude ? panel.svc.claudeTotal : 0)
@@ -2973,7 +2981,7 @@ Panel {
                       + (panel.showZcode ? panel.svc.zcodeTotal : 0)
                       + (panel.showAgy ? panel.svc.agyTotal : 0) : 0
                   format: panel.widget.compact
-                  color: panel.widget.claudeHot
+                  color: panel.heading
                   font.pixelSize: Style.font.displayLarge
                   font.bold: true
                 }
@@ -2984,7 +2992,11 @@ Panel {
             RowLayout {
               spacing: Style.space(6)
               Button {
-                text: "SETUP"
+                text: panel.heroMode === "budget" ? "Show tokens" : "Show budget"
+                onClicked: panel.widget.setHeroMode(panel.heroMode === "budget" ? "tokens" : "budget")
+              }
+              Button {
+                text: "Setup"
                 onClicked: panel.mode = "setup"
               }
               PanelActionButton {
@@ -3007,16 +3019,11 @@ Panel {
           readonly property var segments: {
             var s = panel.svc
             if (!s) return []
-            var raw = [
-              { id: "agy",    v: panel.showAgy ? Number(s.agyTotal || 0) : 0,       c: panel.widget.agyHot },
-              { id: "claude", v: panel.showClaude ? Number(s.claudeTotal || 0) : 0, c: panel.widget.claudeHot },
-              { id: "codex",  v: panel.showCodex ? Number(s.codexTotal || 0) : 0,   c: panel.widget.codexHot },
-              { id: "grok",   v: panel.showGrok ? Number(s.grokTotal || 0) : 0,     c: panel.widget.grokHot },
-              { id: "kimi",   v: panel.showKimi ? Number(s.kimiTotal || 0) : 0,     c: panel.widget.kimiHot },
-              { id: "zcode",  v: panel.showZcode ? Number(s.zcodeTotal || 0) : 0,   c: panel.widget.zcodeHot },
-              { id: "hex",    v: panel.hexShown ? Number(s.hexTotal || 0) : 0,      c: panel.widget.hexHot },
-              { id: "local",  v: panel.showLocal ? Number(s.localTotal || 0) : 0,   c: panel.widget.localHot }
-            ]
+            var raw = panel.widget.visibleSubs.map(function(id) {
+              return { id: id, v: Number(s[id + "Total"] || 0), c: panel.agentHot(id) }
+            })
+            if (panel.hexShown) raw.push({ id: "hex", v: Number(s.hexTotal || 0), c: panel.widget.hexHot })
+            if (panel.showLocal) raw.push({ id: "local", v: Number(s.localTotal || 0), c: panel.widget.localHot })
             var sum = 0, out = []
             for (var i = 0; i < raw.length; i++) if (raw[i].v > 0) sum += raw[i].v
             if (sum <= 0) return []
@@ -3041,7 +3048,7 @@ Panel {
                 required property var modelData
                 height: fleetRibbon.height
                 radius: height / 2
-                width: Math.max(Style.space(4),
+                width: Math.max(0,
                   (fleetRibbon.width - Math.max(0, fleetRibbon.segments.length - 1) * Style.space(2))
                     * modelData.frac * panel.reveal)
                 color: modelData.color
@@ -3060,53 +3067,21 @@ Panel {
           visible: panel.guideShown && panel.guideHeadline !== ""
           Layout.fillWidth: true
           implicitHeight: visible ? Style.space(panel.tight(38, 34, 30)) : 0
-          radius: Style.cornerRadius
-          gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: Util.alpha(panel.guideTone, 0.20) }
-            GradientStop { position: 0.45; color: Util.alpha(panel.guideTone, 0.09) }
-            GradientStop { position: 1.0; color: Util.alpha(panel.guideTone, 0.035) }
-          }
-          border.width: 1
-          border.color: Util.alpha(panel.guideTone, 0.55)
+          radius: Style.space(6)
+          color: Util.alpha(panel.guideTone, 0.09)
           opacity: panel.reveal
-          Rectangle {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.leftMargin: Style.space(10)
-            anchors.rightMargin: Style.space(10)
-            height: 1
-            gradient: Gradient {
-              orientation: Gradient.Horizontal
-              GradientStop { position: 0.0; color: Util.alpha(panel.guideTone, 0.85) }
-              GradientStop { position: 0.6; color: Util.alpha(panel.guideTone, 0.25) }
-              GradientStop { position: 1.0; color: "transparent" }
-            }
-          }
           RowLayout {
             anchors.fill: parent
             anchors.leftMargin: Style.space(10)
             anchors.rightMargin: Style.space(14)
             spacing: Style.space(12)
-            // High-contrast avionics annunciator badge for the primary directive.
-            Rectangle {
-              implicitWidth: guideBadgeText.implicitWidth + Style.space(16)
-              implicitHeight: Math.max(Style.space(20), guideBar.height - Style.space(10))
-              radius: Style.space(5)
+            Body {
+              text: panel.guideHeadline
+              font.bold: true
+              font.pixelSize: Style.font.body
               color: panel.guideTone
-              Text {
-                id: guideBadgeText
-                anchors.centerIn: parent
-                textFormat: Text.PlainText
-                text: (panel.guidance.pick !== "" ? "▶ " : "◷ ") + panel.guideHeadline.toUpperCase()
-                color: "#0b0f17"
-                font.family: panel.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                font.bold: true
-                font.letterSpacing: 0.6
-              }
             }
+            Rectangle { implicitWidth: 1; implicitHeight: Style.space(14); color: Util.alpha(panel.guideTone, 0.40) }
             Body {
               Layout.fillWidth: true
               text: panel.guideReason
@@ -3129,7 +3104,7 @@ Panel {
           rowSpacing: Style.space(panel.tight(14, 10, 8))
 
           Repeater {
-            model: ["agy", "grok", "claude", "codex", "kimi", "zcode", "hex"]
+            model: panel.widget.laneOrder.concat(["hex"])
             delegate: SubCard {
               required property string modelData
               agent: modelData
@@ -3146,14 +3121,10 @@ Panel {
             Layout.preferredWidth: visible ? 1 : 0
             Layout.minimumWidth: 0
             implicitHeight: visible ? localBody.implicitHeight + Style.space(panel.tight(26, 22, 20)) : 0
-            radius: Style.cornerRadius
-            gradient: Gradient {
-              GradientStop { position: 0.0; color: Util.alpha(panel.widget.localHot, 0.11) }
-              GradientStop { position: 0.30; color: Util.alpha(panel.widget.localHot, 0.045) }
-              GradientStop { position: 1.0; color: Util.alpha(panel.widget.localHot, 0.022) }
-            }
+            radius: Style.space(12)
+            color: panel.surface
             border.width: 1
-            border.color: Util.alpha(panel.localState, 0.38)
+            border.color: panel.faint
             opacity: panel.reveal
             transform: Translate { y: (1 - panel.reveal) * 12 }
 
@@ -3164,22 +3135,6 @@ Panel {
               strength: localCard.visible && panel.glowMode === "burn" && panel.localActive ? 0.8 : 0
               breathe: true
               corner: localCard.radius
-            }
-
-            Rectangle {
-              anchors.top: parent.top
-              anchors.horizontalCenter: parent.horizontalCenter
-              width: parent.width - Style.space(12)
-              height: 2
-              radius: 1
-              gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: "transparent" }
-                GradientStop { position: 0.18; color: panel.localState }
-                GradientStop { position: 0.82; color: panel.localState }
-                GradientStop { position: 1.0; color: "transparent" }
-              }
-              opacity: panel.localActive ? 0.95 : 0.48
             }
 
             ColumnLayout {
@@ -3271,7 +3226,7 @@ Panel {
             Caption {
               Layout.fillWidth: true
               wrapMode: Text.WordWrap
-              maximumLineCount: panel.cardsWrapped ? 2 : 0
+              maximumLineCount: panel.cardsWrapped ? 2 : 2147483647
               elide: panel.cardsWrapped ? Text.ElideRight : Text.ElideNone
               color: panel.localTokens ? panel.dim : Commons.Color.urgent
               text: {
@@ -3310,7 +3265,7 @@ Panel {
               StatTile {
                 // VDD_IN: the whole board at the barrel jack. The CPU/GPU/CV
                 // rail is the part inference moves, so it rides underneath.
-                caption: "POWER DRAW"
+                caption: panel.cardsWrapped ? "POWER" : "POWER DRAW"
                 value: panel.svc ? panel.svc.localPowerW : 0
                 format: function(v) { return v > 0 ? v.toFixed(1) : "--" }
                 unit: "W"
@@ -3338,7 +3293,7 @@ Panel {
               }
               StatTile {
                 // Unified memory: the GPU and the OS draw from the same 8 GB.
-                caption: "MEMORY  ·  UNIFIED"
+                caption: panel.cardsWrapped ? "SHARED RAM" : "MEMORY  ·  UNIFIED"
                 value: panel.svc ? panel.svc.localVramUsedMb / 1024 : 0
                 format: function(v) { return panel.svc && panel.svc.localVramTotalMb > 0 ? v.toFixed(1) : "--" }
                 unit: "/ " + (panel.svc ? panel.gb(panel.svc.localVramTotalMb) : "--") + " GB"
@@ -3392,7 +3347,7 @@ Panel {
               Trace {
                 Layout.preferredWidth: 1
                 Layout.minimumWidth: 0
-                caption: "POWER DRAW"
+                caption: panel.cardsWrapped ? "POWER" : "POWER DRAW"
                 valueText: (panel.svc ? panel.svc.localPowerW.toFixed(1) : "0") + " W  ·  peak " + (panel.svc ? panel.svc.localPeakPowerW.toFixed(1) : "0") + " W"
                 samples: panel.svc ? panel.svc.localPowerHistory : []
                 max: panel.svc && panel.svc.localPowerLimitW > 0 ? panel.svc.localPowerLimitW : Math.max(1, panel.svc ? panel.svc.localPeakPowerW : 1)
@@ -3523,7 +3478,7 @@ Panel {
               text: panel.localNote
               color: panel.localState
               wrapMode: Text.WordWrap
-              maximumLineCount: panel.cardsWrapped ? 1 : 0
+              maximumLineCount: panel.cardsWrapped ? 1 : 3
               elide: panel.cardsWrapped ? Text.ElideRight : Text.ElideNone
             }
 
@@ -3540,9 +3495,8 @@ Panel {
           Caption {
             Layout.fillWidth: true
             text: panel.svc && panel.svc.lastError !== "" ? panel.svc.lastError
-              : "the dashed diagonal is an even spend: a line above it is over budget"
-                + "  ·  click a headline to flip budget and tokens"
-                + (panel.glowMode !== "off" ? "  ·  a card glows for: " + panel.glowLabel() + " (SETUP)" : "")
+              : "White tick = time elapsed    ·    Dashed line = even pace"
+                + (panel.glowMode !== "off" ? "    ·    Glow = " + panel.glowLabel() : "")
             color: panel.svc && panel.svc.lastError !== "" ? Commons.Color.urgent : panel.dim
           }
           Caption {

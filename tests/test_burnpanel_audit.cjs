@@ -255,10 +255,11 @@ test("Law 17 pixel-height budget: 1-row and 2-row worst-case panels fit inside 1
 
 // ── PNL-3: card.primary null guard ──────────────────────────────────────────
 
-test("PNL-3: hero Counter and Caption guard card.primary before reading its fields", () => {
-  const heroBlock = extractBlock(qml, "id: heroRow");
-  assert.match(heroBlock, /\(card\.budgetHero && card\.primary\) \? Number\(card\.primary\.percent\) \* 100 : card\.total/);
-  assert.match(heroBlock, /\(card\.budgetHero && card\.primary\)[\s\S]*"of " \+ panel\.windowShort\(card\.primary\.label\) \+ " budget spent"/);
+test("PNL-3: budget hero guards missing limits and shows remaining share without counting up", () => {
+  const hero = extractBlock(qml, "id: heroRow");
+  assert.match(hero, /\(card\.budgetHero && card\.primary\)\s*\? Math\.max\(0, 100 - Math\.round\(Number\(card\.primary\.percent\) \* 100\)\)/);
+  assert.match(hero, /panel\.windowShort\(card\.primary\.label\) \+ " left"/);
+  assert.match(hero, /panel\.allowanceText\(card\.live\)/);
 });
 
 // ── PNL-7: viewOptions decoupled from panel.tick ────────────────────────────
@@ -275,44 +276,44 @@ test("PNL-7: viewOptions() does not depend on panel.tick and SetupRow reads pace
   assert.match(setupCol, /modelData\.id === "" \|\| modelData\.id === "local" \? "" : panel\.paceNote\(modelData\.id\)/);
 });
 
-// ── PNL-8: paceText threshold matches 1.05 ──────────────────────────────────
-
-test("PNL-8: paceText() uses r > 1.05 matching paceVerdict()", () => {
+test("PNL-8: verdict, daily allowance and pace text use the live clock together", () => {
+  const now = 1800000000000, hour = 3600000, week = 168 * hour;
   const ctx = {
-    panel: { tick: 0, dim: "#888", foreground: "#fff", widget: { gaugeColor: () => "#0f0" } },
+    Date: class extends Date { static now() { return now; } },
+    panel: { tick: 0, dim: "#888", foreground: "#fff", caution: "#fa0",
+             widget: { gaugeColor: () => "#0f0", clockSpan: ms => (ms / hour).toFixed(1) + "h" } },
     Commons: { Color: { urgent: "#f00" } },
-    Qt: { lighter: c => c, formatDateTime: () => "Thu 5:00 PM", formatTime: () => "5:00 PM" },
+    Qt: { formatDateTime: () => "Thu 5:00 PM", formatTime: () => "5:00 PM" },
   };
   vm.createContext(ctx);
-  for (const fn of ["paceVerdict", "paceText", "spanText", "dayClockText", "clockText"]) {
+  vm.runInContext(extractFunction(fs.readFileSync(path.join(repo, "BarWidget.qml"), "utf8"), "paceLive"), ctx);
+  ctx.panel.widget.paceLive = ctx.paceLive;
+  for (const fn of ["windowLive","paceVerdict","paceText","dayClockText","clockText","shareText","allowanceText"])
     vm.runInContext(extractFunction(qml, fn), ctx);
+  function row(percent, elapsedHours, span = week) {
+    return { percent, pace: { ratio: 9, resetsMs: now + span - elapsedHours * hour, windowMs: span } };
   }
-
-  for (const ratio of [0.85, 1.0, 1.02, 1.05]) {
-    const lim = { pace: { ratio, allowancePerHour: 0.01, ratePerHour: 0 } };
-    const text = ctx.paceText(lim, false);
-    const verdict = ctx.paceVerdict(lim, false);
-    assert.equal(text.urgent, false, `ratio ${ratio} should not be urgent`);
-    assert.match(text.text, /you can spend/, `ratio ${ratio} should encourage spending evenly`);
-    assert.notEqual(verdict.word, "OVER");
-    assert.notEqual(verdict.word, "WAY OVER");
+  const early = row(0.15, 4), day = row(0.15, 24);
+  assert.equal(ctx.paceVerdict(early,false).word, "ABOVE PACE");
+  assert.equal(ctx.allowanceText(ctx.windowLive(early,false)), "12.4% / day");
+  assert.match(ctx.paceText(early,false).text, /Even pace in 21.2h if idle/);
+  for (const lim of [day, row(0.5, 0.48 * 168), row(0.004, 0.001 * 168)]) {
+    assert.equal(ctx.paceVerdict(lim,false).word, "ON PACE");
+    assert.equal(ctx.paceText(lim,false).urgent, false);
+    assert.doesNotMatch(ctx.paceText(lim,false).text, /idle|empty/);
   }
-
-  for (const ratio of [1.06, 1.4, 1.8]) {
-    const lim = { pace: { ratio, allowancePerHour: 0.01, ratePerHour: 0 } };
-    const text = ctx.paceText(lim, false);
-    const verdict = ctx.paceVerdict(lim, false);
-    assert.equal(text.urgent, true, `ratio ${ratio} must be urgent`);
-    assert.match(text.text, /slow to/, `ratio ${ratio} must advise slowing down`);
-    assert.ok(verdict.word === "OVER" || verdict.word === "WAY OVER");
-  }
+  assert.equal(ctx.paceVerdict(row(1, 5),false).word, "SPENT");
+  assert.equal(ctx.allowanceText(ctx.windowLive(row(0.4, 2, 5*hour),false)), "20.0% / hour");
+  assert.equal(ctx.paceText(early,true).text, "");
+  assert.equal(ctx.paceVerdict(row(0.2, 169),false).word, "");
+  assert.equal(ctx.shareText(0.00001), "<0.1%");
 });
 
 // ── PNL-9: All 5 HEX card fixes ─────────────────────────────────────────────
 
 test("PNL-9: HEX card fixes (plugin settings text, no duplicate footer, warmMode fallback, pinned WARM NOW, BY CLIENT & no-burn gates)", () => {
   const hexStateFn = extractFunction(qml, "hexState");
-  assert.match(hexStateFn, /set Shared Ollama box URL in plugin settings to see the box/);
+  assert.match(hexStateFn, /Set the Ollama URL in plugin settings/);
   assert.ok(!hexStateFn.includes("in SETUP"), "hexState must not point to SETUP");
 
   // warmMode requires non-empty WarmMs so ledger-only/offline hex falls back to ByModel.
@@ -518,14 +519,54 @@ test("HISTORY WINDOW uses 5h (300m) instead of 6h (360m) to match 5-hour provide
   assert.match(svcQml, /boundedInt\("windowMinutes",\s*300,\s*30,\s*1440\)/);
 });
 
-test("Grok sits left of Claude in BurnPanel cards, SETUP viewOptions, and BarWidget strip", () => {
-  const barQml = fs.readFileSync(path.join(repo, "BarWidget.qml"), "utf8");
-  assert.match(qml, /model:\s*\["agy",\s*"grok",\s*"claude",\s*"codex",\s*"kimi",\s*"zcode",\s*"hex"\]/);
-  const viewFn = extractFunction(qml, "viewOptions");
-  assert.ok(viewFn.indexOf('id: "grok"') > 0 && viewFn.indexOf('id: "claude"') > 0);
-  assert.ok(viewFn.indexOf('id: "grok"') < viewFn.indexOf('id: "claude"'), "Grok must appear before Claude in SETUP");
-  assert.ok(barQml.indexOf("grokZoneStart: agyZoneStart + agyZoneWidth") > 0);
-  assert.ok(barQml.indexOf("claudeZoneStart: grokZoneStart + grokZoneWidth") > 0);
+test("Setup, ribbon and cards follow the same persisted order without changing visibility", () => {
+  const bar = fs.readFileSync(path.join(repo, "BarWidget.qml"), "utf8");
+  const ctx = { svc: { claudePresent:true, codexPresent:true, grokPresent:true, localEnabled:true, hasComputeGpu:true },
+    settings: { lanes:"codex,claude", hero:"tokens" }, moduleName:"nixfred.burnbar", bar:null };
+  vm.createContext(ctx);
+  for (const fn of ["setting","persist","normalizedOrder","moveLane","knownLanes","focusOk","subName","subColor"])
+    vm.runInContext(extractFunction(bar,fn),ctx);
+  assert.equal(ctx.normalizedOrder("").join(","), "agy,grok,claude,codex,kimi,zcode");
+  assert.equal(ctx.normalizedOrder(" CODEX,wrong,agy,CoDeX,local,").join(","), "codex,agy,grok,claude,kimi,zcode");
+  function reload() {
+    for (const key of ["laneOrder","presentSubs","visibleSubs"]) {
+      const expr = bar.match(new RegExp("readonly property var " + key + ": ([^\\n]+)"))[1];
+      ctx[key] = vm.runInContext(expr,ctx);
+    }
+  }
+  ctx.root=ctx;
+  ctx.focusLanes=ctx.settings.lanes.split(",");
+  reload();
+  ctx.moveLane("grok",-1);
+  ctx.moveLane("codex",1);
+  ctx.moveLane("local",-1);
+  assert.equal(ctx.settings.laneOrder,undefined);
+  ctx.moveLane("codex",-1);
+  reload();
+  assert.equal(ctx.settings.laneOrder,"agy,grok,codex,claude,kimi,zcode");
+  assert.equal(ctx.settings.lanes,"codex,claude");
+  assert.equal(ctx.settings.hero,"tokens");
+  assert.equal(ctx.knownLanes().join(","),"grok,codex,claude,local");
+  assert.equal(ctx.visibleSubs.join(","),"codex,claude");
+  ctx.svc.grokPresent=false;
+  ctx.svc.kimiPresent=true;
+  reload();
+  ctx.moveLane("kimi",-1);
+  reload();
+  assert.equal(ctx.settings.laneOrder,"agy,grok,codex,kimi,claude,zcode");
+  ctx.svc.grokPresent=true;
+  ctx.svc.sameBoxAsHex=true;
+  ctx.focusLanes=["gone"];
+  reload();
+  Object.assign(ctx,{panel:{widget:ctx},grokHot:1,codexHot:2,kimiHot:3,claudeHot:4});
+  vm.runInContext(extractFunction(qml,"viewOptions"),ctx);
+  assert.equal(ctx.viewOptions().map(r=>r.id).join(","),",grok,codex,kimi,claude");
+  assert.ok(ctx.viewOptions().every(r=>r.current));
+  assert.match(qml,/model: panel\.widget\.laneOrder\.concat\(\["hex"\]\)/);
+  assert.match(qml,/panel\.widget\.visibleSubs\.map/);
+  assert.match(qml,/MoveButton .*step: -1/);
+  assert.match(qml,/MoveButton .*step: 1/);
+  assert.match(qml,/persist\(\{ laneOrder: "" \}\)/);
 });
 
 test("listWatchdog escalates to listKillTimer SIGKILL after 3s like actionWatchdog", () => {
@@ -548,5 +589,5 @@ test("Multi-plan shortWindow, HEX swap-thrash guard, and offload guideAside wiri
 test("Hero subtitle leads with reset countdown and gives line 2 full card width", () => {
   const heroBlock = extractBlock(qml, "id: heroRow");
   assert.match(heroBlock, /return \(String\(primary\.resetsAt \|\| ""\) !== "" \? "resets in " \+ panel\.untilText\(primary\.resetsAt\) : "window untouched"\)/);
-  assert.match(heroBlock, /RowLayout \{[\s\S]*⇄ " \+ \(panel\.heroMode === "budget" \? "tokens" : "budget"\)/);
+  assert.match(heroBlock, /panel\.allowanceText\(card\.live\)/);
 });

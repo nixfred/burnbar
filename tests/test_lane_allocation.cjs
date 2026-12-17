@@ -17,6 +17,7 @@ function layout(mask, width, local, gauges) {
     const expr = qml.match(new RegExp('readonly property (?:int|bool) ' + name + ': ([^\\n]+)'))[1];
     root[name] = vm.runInNewContext(expr, root);
   }
+  root.codexMirrored = root.showClaude && root.showCodex;
   const ctx = { root, width, Style: { space: n => n } };
   ctx.graph = ctx;
   bindings(qml.slice(qml.indexOf('      readonly property int gaugeWidth:'),

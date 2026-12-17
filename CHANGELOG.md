@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.1.0 (2026-12-17)
+
+- Budget cards lead with remaining quota and a sustainable daily or hourly
+  share. A comparison bar shows usage against the elapsed window. The optional
+  idle estimate is separate from a spent plan's actual reset.
+- Pacing uses precise reset times. Rounded timestamps still identify history
+  windows. A held reading no longer pushes the catch-up time into the future.
+  Gauges, warnings and cards share the current pace calculation.
+- Setup saves subscription order independently of visibility. Gauges, hit
+  targets, time directions and cards follow the same order.
+- Refreshed the strip, budget and token views, compact card layout and Setup.
+  Fixed missing readings appearing as zero, first-sample warnings, stale
+  guidance, duplicate primary rows and local compute duplication.
+- Added coverage for reset precision, stale samples, pace thresholds, all
+  subscription orders and visibility combinations.
+
 ## 3.0.0 (2026-12-10)
 
 Burn Bar 3.0 delivers the **Precision Flight-Deck** visual overhaul, a full

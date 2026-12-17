@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "nixfred.burnbar",
   "name": "Burn Bar",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "author": "nixfred",
   "license": "MIT",
   "description": "Flight-deck thermal heat map and zero-scroll budget cockpit for the AIs this machine actually uses (Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs, and shared Ollama boxes), with live budget pacing, quota gauges, pace flames, and offload telemetry.",
@@ -42,6 +42,7 @@
       "stretch": false,
       "look": "strip",
       "hero": "budget",
+      "laneOrder": "",
       "glow": "pace",
       "advice": true,
       "showSession": false,
@@ -97,7 +98,14 @@
         "label": "Card headline",
         "options": ["budget", "tokens"],
         "defaultValue": "budget",
-        "description": "What each subscription card leads with: how much of the plan is spent and whether it will last, or raw tokens burned."
+        "description": "What each subscription card leads with: remaining budget and sustainable pace, or raw tokens burned."
+      },
+      {
+        "key": "laneOrder",
+        "type": "string",
+        "label": "Subscription order",
+        "description": "Use the arrows in Setup, or enter comma-separated IDs. Default order is agy, grok, claude, codex, kimi, zcode.",
+        "defaultValue": ""
       },
       {
         "key": "glow",

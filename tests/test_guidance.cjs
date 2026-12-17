@@ -29,6 +29,25 @@ const NOW = 1_800_000_000_000;
 const win = (used, gone, span = WEEK) => ctx.paceLive(used, NOW + span * (1 - gone), span, NOW);
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, a + ' vs ' + b);
 
+test('15% of seven days is 25h12m of allowance, not a lockout', () => {
+  const start = NOW - 4 * HOUR, reset = start + WEEK;
+  const live = ctx.paceLive(0.15, reset, WEEK, NOW);
+  assert.equal(live.over, true);
+  assert.equal(live.spent, false);
+  near(live.elapsed, 4 / 168);
+  near(live.daily, 0.85 * 24 / 164);
+  assert.equal(live.comeBackMs, 21 * HOUR + 12 * 60000);
+  for (const hours of [4, 5, 12, 22]) {
+    const next = ctx.paceLive(0.15, reset, WEEK, NOW, start + hours * HOUR);
+    assert.equal(next.comeBackAt, live.comeBackAt);
+    assert.equal(next.comeBackMs, live.comeBackAt - (start + hours * HOUR));
+  }
+  const day = ctx.paceLive(0.15, reset, WEEK, start + DAY);
+  assert.equal(day.over, false);
+  near(day.daily, 0.85 / 6);
+  for (const p of [null, false, "", Infinity, NaN]) assert.equal(ctx.paceLive(p,reset,WEEK,NOW),null);
+});
+
 test('ahead: banked is elapsed minus used, in plan share and in time', () => {
   const w = win(0.02, 0.51);
   near(w.banked, 0.49);

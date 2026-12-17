@@ -2003,7 +2003,9 @@ def pace_for(row, key, live, rebase_at=0):
     """The pace block for one limit row. Unknowns are -1 (a rate we cannot
     measure) or 0 (a moment that does not apply), never an invented number."""
     pct = row.get("percent")
-    resets = window_id(parse_iso_ms(row.get("resetsAt")))
+    # Keep the precise instant for calculations. Only sample and acknowledgement
+    # identity tolerate provider jitter by rounding to the nearest minute.
+    resets = parse_iso_ms(row.get("resetsAt"))
     # resetsMs identifies WHICH window instance this is. A warning answered in
     # one window must not stay answered into the next, and backOnPaceAt cannot
     # play that role: it moves every time the percentage does.
@@ -2055,7 +2057,7 @@ def pace_for(row, key, live, rebase_at=0):
         window = resets - gift
         points = [p for p in points if p[0] >= gift]
     out["windowMs"] = window
-    out["resetsMs"] = int(resets)
+    out["resetsMs"] = window_id(resets)
     out["series"] = burndown_series(points, resets, window, pct, gift)
     elapsed = min(1.0, max(0.0, (window - left_ms) / float(window)))
     out["elapsed"] = elapsed
@@ -2075,8 +2077,8 @@ def pace_for(row, key, live, rebase_at=0):
         if rate > 0 and projected > 1.0:
             out["dryAt"] = int(now_ms + ((1.0 - pct) / rate) * 3600_000)
     # Stopping now, the window catches up with what was spent at this moment.
-    if out["ratio"] > 1.0:
-        out["backOnPaceAt"] = int(resets - window * (1.0 - pct))
+    if pct > elapsed:
+        out["backOnPaceAt"] = min(resets, round(resets - window * (1.0 - pct)))
     # Fred, 2026-09-20: "tell you that you should stop for the day with this sub
     # in $time to recover for the next day." An even spend gives the next 24
     # hours this slice of what is left; burning past it today is borrowing from

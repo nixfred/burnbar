@@ -517,7 +517,8 @@ Item {
       var label = String(limits[i].label || "")
       if (label.toLowerCase().indexOf(needle) < 0) continue
       if (limitExpired(limits[i])) return -1
-      var p = Number(limits[i].percent)
+      var p = limits[i].percent
+      if (typeof p !== "number") return -1
       return isFinite(p) && p >= 0 ? p : -1
     }
     return -1
@@ -531,9 +532,11 @@ Item {
     for (var i = 0; i < limits.length; i++) {
       var label = String(limits[i].label || "")
       if (label.toLowerCase().indexOf(needle) < 0) continue
-      if (limitExpired(limits[i])) return null
+      var p = limits[i].percent
+      if (limitExpired(limits[i]) || typeof p !== "number" || !isFinite(p) || p < 0) return null
       var pace = limits[i].pace
-      return (pace && Number(pace.ratio) >= 0) ? pace : null
+      // First-percent windows still have a real reset, even before a ratio.
+      return pace && (Number(pace.ratio) >= 0 || Number(pace.windowMs) > 0) ? pace : null
     }
     return null
   }

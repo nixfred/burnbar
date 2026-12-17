@@ -156,7 +156,8 @@ class PlanRebaseTests(unittest.TestCase):
         later = [(T_CHANGE + 3000, 0.08), (T_CHANGE + HOUR, 0.30), (NOW - 5 * 60_000, 0.30)]
         p, _ = self.pace(later, 0.0, rebase_at=T_CHANGE)
         self.assertEqual(p["giftAt"], NOW)
-        self.assertEqual(p["windowMs"], ms(END) // 60_000 * 60_000 - NOW)
+        self.assertEqual(p["windowMs"], ms(END) - NOW)
+        self.assertEqual(p["resetsMs"], ms(END) // 60_000 * 60_000)
 
 
 if __name__ == "__main__":

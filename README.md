@@ -1,49 +1,29 @@
-![Burn Bar 3.0 Hero Banner](assets/banner.jpg)
+# Burn Bar 3.1
 
-# Burn Bar 3.0
-
-[![Version](https://img.shields.io/badge/version-3.0.0-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.1.0-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Omarchy-Shell%20Plugin-ff7a18?style=flat-square&labelColor=0b111d)](manifest.json)
-[![Tests](https://img.shields.io/badge/tests-435%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
+[![Tests](https://img.shields.io/badge/tests-452%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
 [![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square&labelColor=0b111d)](LICENSE)
 
-An Omarchy bar widget and flight-deck cockpit for everyone paying for more than
-one AI subscription. It reads what **this machine actually uses** (Google
-Antigravity, Claude, Codex, Grok, Kimi, Zcode, local NVIDIA/AMD/Jetson GPUs,
-and shared Ollama boxes) and turns it into one machined thermal strip (or
-compact Pace Flames) in the bar, plus a zero-scroll click-to-open cockpit that
-tells you **what to do**: which subscription has budget in the bank, which one
-needs a rest and until when, and which one to reach for next.
+Burn Bar puts AI subscription usage, token activity and local compute in the
+Omarchy bar. Open it to see how much quota remains and how fast you can use it
+until reset. It tracks Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs
+and shared Ollama servers.
 
-## What's New in 3.0
+![Budget view showing four plans with different usage and reset times](docs/img/budget-31.png)
 
-- **Precision Flight-Deck Visual Overhaul:** Machined recessed strip bezel,
-  vertical thermal cell gradients, haloed white-hot even-pace cursors, a live
-  **Fleet Burn Share Ribbon** across the cockpit header, high-contrast tactical
-  dispatch callsign badges, calibrated quarter-grid Burndown flight plots with
-  target reticles and dry-out diamonds, luminous card crowns with live status
-  orbs, and real animated QML toggle pills + radio reticles in SETUP.
-- **Google Antigravity (`agy`) & Shared Ollama (`hex`) Support:** Full
-  Antigravity transcript, quota, tier, and paused-snapshot tracking on the far
-  left of the strip and cockpit, plus whole-box shared Ollama monitoring and
-  optional multi-client `/_meter/usage` telemetry.
-- **Pace Flames Mode:** Opt-in compact icon mode showing one flame per pace
-  state (hot to cold) inside an obsidian capsule when you want glanceable pace
-  without a full strip.
-- **Zero-Scroll Responsive 2-Row Cockpit (Law 17):** Automatic density
-  tightening, 960 px ceiling clamping, 2-row `GridLayout` wrapping for 6-8
-  cards, and bounded in-place list boxes so every card and control stays on
-  screen at once with zero page scrolling or clipping.
-- **76-Bug Full-Stack Audit & Security Hardening:** Early collector locking,
-  RFC 9112 framing and concurrency/size bounds in `ollama-meter.py`, shell-safe
-  `sh -s` SSH telemetry, `Esc` auto-repeat protection, and 435 automated tests.
+## What's new in 3.1
 
-![The Burn Bar cockpit: a guidance banner, then one card per subscription](docs/img/cockpit.png)
+- **Budget comes first.** Each measured plan shows its remaining percentage,
+  sustainable daily share and a comparison of quota used with time elapsed.
+  **Show tokens** switches to the activity view.
+- **Order the subscriptions in Setup.** Move a row up to move it left.
+  The strip, tooltips, gauges and cards follow the chosen order.
+- **Pace warnings are advisory.** The clock shows when usage would match even
+  spending if you stayed idle. Only exhausted windows say **SPENT**.
 
-Everything in the UI screenshots below is real, captured directly from the
-running plugin on recorded daily usage (16.1M tokens in 24 hours across 2,404
-turns and 75 sessions). Nothing in the UI captures was fabricated; the captions
-and callouts are the only annotations added.
+The 3.1 budget and setup screenshots are Qt renders with sample accounts and
+usage. The architecture and feature illustrations below are from 3.0.
 
 ## System Architecture
 
@@ -91,36 +71,28 @@ flowchart LR
 | **Shared Ollama (`hex`)** | Local ledger (`"source": "hex"`) + optional `hexUrl` (`/api/ps`, `/api/tags`, `/_meter/usage`) | Whole-box VRAM, warm models, swaps, multi-client tok/s | Dedicated `HEX` card (auto-merges with local lane when pointed at the same box) |
 | **Local GPU** | Ollama journal / `ollama-meter` + NVIDIA / AMD sysfs / Tegra telemetry | Offload share + GPU load, power, temp, VRAM, clock | Rightmost violet reactor core + load strip + Model Control |
 
-## What it tells you to do
+## Reading the budget
 
-![The guidance banner and the what-to-do line that leads every card](docs/img/guidance.png)
+A seven-day plan gives you 168 hours. An even pace uses 14.29% of the total
+per day. **15% used** means **85% left**. How far ahead of schedule that is
+depends on when the current window started.
 
-Budget means an **even spend across the window**. Two numbers decide
-everything: how much of the plan is used, and how much of the clock. From those:
+| Time since reset | Time elapsed | Sustainable share per day | What the card says |
+|---|---:|---:|---|
+| 4 hours | 2.38% | 12.4% | Above pace. Even pace in 21h 12m if idle |
+| 24 hours | 14.29% | 14.2% | On pace |
 
-- **BANKED 49%**, with a clock: `3d 10:03:03 in the bank`. You are ahead. The
-  figure is the share of the plan an even spend would have used by now and you
-  did not. Leave a sub alone and the clock climbs a second every second, which
-  is what "take time off and it comes back to budget" looks like. Shown only
-  when you are ahead, never when you are behind.
-- **COME BACK IN 8:36:42**, `if you stop · Sun 10:55 PM · 5% over`. You are
-  behind. It counts down to the moment the even-spend line catches up with what
-  you have already burned. The condition is printed because it is a promise that
-  only holds if you stop.
-- **BACK AT THE RESET**, with the reset and a countdown. The plan is spent, and
-  nothing brings it back sooner.
-- **ON PACE**. Within 5% of an even spend. Carry on.
+The first row reaches even pace 25h 12m into the week (15% of 168 hours).
+You can keep working. The daily share spreads the remaining quota across the
+time to reset. With less than a day left it switches to an hourly share, then
+to a reset reminder in the final hour. Each percentage refers to the full plan.
 
-Above the cards, one banner answers the question you actually opened the panel
-with: **USE GROK NEXT**, and why (`49% of its week is banked, about 3d 10h
-ahead · resets in 3d 8h`), then who is next and when each resting sub is back.
-When a reset is close with budget unspent it becomes **USE GROK NOW: use it or
-lose it**. When you are already burning the right one it says **KEEP USING
-GROK** instead of telling you to switch to what you are on.
+The bright tick marks time elapsed. The fill shows quota used. An **ABOVE PACE**
+warning requires a gap of more than one percentage point and usage more than 5%
+above the even share. **BANKED** means at least one percentage point of unused
+share. **SPENT** appears when usage rounds to 100%.
 
-![Two subscriptions get a pick; one subscription gets none](docs/img/needs-a-choice.png)
-
-The rules it keeps, so the advice is worth acting on:
+The recommendation above the cards follows these rules.
 
 - **It needs a choice.** Two or more subscriptions, or it says nothing. One sub
   leaves nothing to choose between.
@@ -140,10 +112,9 @@ The rules it keeps, so the advice is worth acting on:
   starts, so that figure needs five times the margin before it is suggested,
   more again once Grok has been used since, and the words say when it was
   measured (`as of Sun 1:50 PM, used since`, and `BANKED ~49%`).
-- **The clocks hold still while you burn.** A provider's percentage only moves
-  when it is re-measured, so running the clock past that moment would let
-  "banked" climb and then jump back. It ticks while you rest and holds while
-  you work.
+- **Timers keep counting down.** The exact provider reset anchors the clock.
+  An older measurement can limit how much credit is banked while usage continues.
+  The clock still advances, so the same reading keeps the same catch-up time.
 - **It does not flap.** The current pick keeps the job until another is clearly
   better, not better by a rounding.
 
@@ -188,13 +159,10 @@ Ollama model is still required for the lane to report inference activity.
 
 ## The strip
 
-![The strip with its two chips: a warning when something is over pace, advice when nothing is](docs/img/strip-chips.png)
-
-The chip beside the cells speaks guidance, not multipliers. While a sub is past
-an even spend it says what to do about it: `CLAUDE  REST 8H`, or `SPENT`. Click
-it and it fades, and stays gone until that sub reaches a worse stage or its
-window rolls over. With nothing to warn about it names the sub to use next, in
-that sub's colour. Turn the advice off in SETUP if you only want warnings.
+The chip names a subscription and says `OVER PACE` or `SPENT`. Click it to
+dismiss that warning until the window resets or the warning gets worse.
+When no warning is active, the chip can suggest a subscription to use next.
+Turn off **Suggest a sub** in Setup to keep warnings only.
 
 Claude's 5-hour window gets the chip too, the moment it is the one that bites:
 running dry before its reset at the measured rate (`CLAUDE 5-HOUR  OUT IN 40M`,
@@ -205,20 +173,10 @@ because it locks you out in hours and a week takes days; a week that is spent
 or way over keeps the chip, because that wall is already up. While the 5-hour
 chip shows it is the only thing on the strip or in the cockpit that pulses.
 
-![Hovering a lane: the numbers, then where that sub stands](docs/img/tooltips.png)
-
-
-```
-AGY │ CLAUDE ◄── time ──┤ now ├── time ──► CODEX │ GROK │ KIMI │ ZCODE ║ LOCAL ──► seconds
-```
-
-Lanes only appear for AIs present on this machine. Claude burns on the left and
-Codex on the right, with the newest bucket for the mirrored pair sitting against
-the centre divider so the divider is always "now" and time radiates outward.
-Additional lanes (Antigravity, Grok, Kimi, and Zcode) ride alongside as narrow
-bands when present, or take a primary side if Claude or Codex is absent. The
-agents read as one instrument instead of separate widgets that happen to be
-adjacent.
+The default subscription order is Antigravity, Grok, Claude, Codex, Kimi,
+Zcode. Only detected and enabled lanes appear. When Claude sits immediately
+before Codex, the newest cells of the pair meet at a shared divider. Other
+arrangements use independent timelines. Local compute stays at the right.
 
 Colour carries the token count, on a ramp that runs cold ember → agent colour →
 amber → white-hot. Both agents converge on the same white at the top, because a
@@ -307,73 +265,20 @@ bites.
 
 ## The cockpit
 
-Left click the strip. A guidance banner, then one card per subscription, laid
-out at equal width (wrapping cleanly into two rows when more than five cards are
-shown or when the screen is narrow). The panel never scrolls at page level and
-never clips: it measures the screen it opens on, engages tighter density (shorter
-graphs, closer rows, a one-line footer, and bounded in-place scrollable lists
-for long model or window lists) on shorter screens, and tightens automatically if
-the rendered content still exceeds the room available. A subscription that is not
-ticked in SETUP has no card, and one that burned nothing in the window folds its
-burn half down to a single line. The local GPU and shared Ollama box (`hex`) are
-cards like the rest.
+Click the strip to open the cards. The header shows the combined token total
+over the selected history window and each provider's share. The cards wrap
+into two rows when needed. Long quota and model lists scroll inside the card.
+The panel itself stays on one screen.
 
-![Anatomy of a subscription card](docs/img/anatomy.png)
-
-**Header & Fleet Burn Share Ribbon.** Tokens burned in the exact trailing window
-(fresh input, cache writes and output; cache reads are left out, and they are
-billed too, at a lower rate), turns and sessions across every cloud agent shown,
-the share kept on local or shared Ollama, a SETUP button, and a refresh button.
-Directly underneath sits the 4 px **Fleet Burn Share Ribbon**: a live
-proportional spectrum bar across every active AI and local/shared offload so you
-can read the entire fleet balance in 50 ms before scanning individual cards.
-
-**A subscription card**, top to bottom:
-
-- *Luminous crown, live orb, name and verdict.* Each card wears a tapered top
-  accent crown, a subtle vertical obsidian surface gradient, a live status orb
-  (pulsing while burning right now), the signed-in account and plan tier, and a
-  verdict pill: ON TRACK, AT PACE, OVER or WAY OVER. Over starts 5% past an even
-  spend across the strip, card border, glow, and instruction so they never
-  disagree.
-- *What to do.* The directional-gradient callout described above: banked, come
-  back, back at the reset, or on pace. It leads the card because it is the first
-  thing you want to know.
-- *Headline.* Budget (how much of the plan is spent) or tokens (raw burn in
-  the window). Click it to flip, or pick one in SETUP. A subscription whose
-  quota cannot be measured falls back to tokens.
-- *Burndown.* A calibrated quarter-grid flight plot with `100%`/`50%` scale
-  watermarks. The dashed diagonal is an even spend across the window, the
-  glowing solid curve is what actually happened, a breathing target halo marks
-  your exact position now, and a dashed projection carries the current rate to
-  the reset or to a crimson diamond intercept where the plan runs dry.
-- *The instruction.* What you can spend per hour and still make it, when the
-  plan runs dry at this rate, and when to stop today so tomorrow keeps its own
-  share (only when today's share really would run out today).
-- *Windows.* Every limit the provider reports, each with a framed gradient
-  gauge, reset time, and a haloed white-hot tick for where an even spend would
-  be. A window whose reset has passed reads "rolled over" with the percentage
-  withheld, untouched rolling windows read "untouched", and a stale or expired
-  record says so cleanly.
-- *Burn.* Tokens per minute now, over the last hour and over the whole window,
-  with recessed thermal-gradient bars and 1 px incandescent top caps on the same
-  heat ramp as the strip.
-- *Token mix.* Input, cache write and output, with cache reads on their own
-  line and their share of everything the model took in. That is a token share,
-  not a cost saving.
-- *By model.* Spend split by model with share bars (plus a `BY CLIENT`
-  leaderboard, optional remote GPU vitals, and swap-thrash eviction warning on
-  the `HEX` card when backed by an `ollama-meter` `/_meter/usage` proxy).
-
-The four places a subscription can stand, from the same capture:
-
-| Behind | Spent | Ahead | On pace |
-|---|---|---|---|
-| ![Claude: come back in 8:36:42](docs/img/card-behind.png) | ![Codex: back at the reset](docs/img/card-spent.png) | ![Grok: banked 49%, use next](docs/img/card-ahead.png) | ![Kimi: on pace](docs/img/card-onpace.png) |
-
-**Tokens instead of budget.** The same cards with the headline flipped:
-
-![The cards with tokens as the headline](docs/img/headline-tokens.png)
+- **Budget** shows the remaining quota and sustainable rate. The graph plots
+  usage against a dashed line for even spending. A second dashed line projects
+  usage at the current rate when enough history exists.
+- **Show tokens** leads with raw activity. Cards without a usable quota
+  automatically show tokens. The chart, token mix and model breakdown use
+  the selected history window. Totals include fresh input, cache writes and
+  output. Cache reads are shown separately.
+- **Additional windows** show their own usage and reset times. Expired or
+  unreadable values stay blank until the provider reports a usable reading.
 
 **5-hour session windows** are hidden by default, because the weekly and
 monthly windows are usually the ones that bite. Turn them on in SETUP and they
@@ -392,8 +297,6 @@ every cloud subscription is resting or spent and a shared Ollama box is online,
 idle, and has a model warm, the strip offers `USE HEX` and the cockpit banner
 names the warm model ready for offload.
 
-![The same cards with 5-hour session windows turned on](docs/img/session-windows.png)
-
 ### The glow
 
 A card lights up for one reason, which you choose in SETUP. One reason at a
@@ -402,17 +305,19 @@ across the room. Over pace climbs amber to red and breathes while there is
 still something to slow down; a window that is already spent burns steady.
 Burning now also lights the local GPU card while the GPU is working.
 
-![Three real captures of the same moment: over pace, burning now, budget spent](docs/img/glow-reasons.png)
+### Setup
 
-### SETUP
+Under **Subscriptions / Display order**, use the up and down arrows to move
+a subscription left or right. Changes save immediately. Turn a row off to hide
+it without losing its place. **Show all lanes** changes visibility only.
+**Restore default order** resets the sequence without changing visibility.
+The local GPU stays separate. Pace flames still group subscriptions by state.
 
-Every option in one place, three framed avionics columns, no scrolling. Burn Bar
-3.0 uses authored QML animated pill toggle switches, precision radio reticles, a
-version badge, and a connected segmented `HISTORY WINDOW` selector (`3h`, `5h`,
-`12h`, `24h`). Each row writes through the bar, so it survives a restart, and
-the notes beside each subscription carry the same live guidance as the cards.
+Choose the card headline, glow, history window, gauges, account labels and
+effects in the same panel. The shell plugin settings hold the bar width,
+refresh intervals and server addresses.
 
-![The SETUP page](docs/img/setup.png)
+![Subscription order arrows, visibility switches and display controls](docs/img/setup-31.png)
 
 ### The local GPU card
 
@@ -719,7 +624,8 @@ Set from the Omarchy plugin settings UI, or in `shell.json`.
 | `width` | 150 | Minimum width in px: the floor the strip grows from, or its fixed width with `stretch` off (raised automatically if too narrow for the configured cells) |
 | `stretch` | false | Fill the free room between the strip and the next section of the bar. Off means a fixed size |
 | `lanes` | `""` | Comma list of lanes to show (`agy,claude,codex,grok,kimi,zcode,local`). Empty means every lane this machine knows |
-| `hero` | `budget` | Card headline: `budget` or `tokens` |
+| `laneOrder` | `""` | Comma-separated subscription IDs. Defaults to `agy,grok,claude,codex,kimi,zcode`. Unknown and repeated IDs are ignored. Missing IDs follow in default order |
+| `hero` | `budget` | Remaining budget and sustainable pace (`budget`) or token activity (`tokens`) |
 | `glow` | `pace` | What lights a card up: `pace`, `burn`, `spent`, `stop` or `off` |
 | `showSession` | false | Always list 5-hour session windows on the cards. Off, Claude's still appears on its card and the strip while it is the one about to run out (and Antigravity keeps its 5-hour window when no weekly window exists) |
 | `advice` | true | With two or more subscriptions, name the one to use next on the strip when nothing is over pace. The local GPU is never suggested |
@@ -764,8 +670,9 @@ shrink loop or crowds right-edge icons.
 ./tests/test.sh
 ```
 
-Runs **435 automated tests** (317 Python unit tests + 118 Node `.cjs` tests
-across 10 suites) plus an end-to-end synthetic fixture run under a pinned clock:
+The test suite covers 322 Python tests and 130 Node tests, plus an end-to-end
+synthetic fixture under a pinned clock. The layout tests exercise all 720
+subscription orders and 256 combinations of visibility, gauges and local compute.
 
 - **Manifest & QML contracts:** `omarchy plugin validate` (skipped cleanly on
   headless hosts without `omarchy`), 1:1 `defaults`/`schema` parity, `bars` and
@@ -789,7 +696,7 @@ across 10 suites) plus an end-to-end synthetic fixture run under a pinned clock:
 
 ## Changes
 
-See [CHANGELOG.md](CHANGELOG.md). The running version (`3.0.0`) is printed at
+See [CHANGELOG.md](CHANGELOG.md). The running version (`3.1.0`) is printed at
 the foot of the cockpit and in SETUP, read live from [manifest.json](manifest.json).
 
 ## Credits

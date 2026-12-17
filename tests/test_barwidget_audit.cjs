@@ -371,6 +371,14 @@ test('BAR-5: worstPace returns none on collector fault, ranks stage before ratio
   assert.equal(spentWins.stage, 4);
   assert.equal(spentWins.text, 'CODEX  SPENT');
 
+  const first = evalWorstPace({
+    svc: { codexWeekly: 0.15, codexWeeklyPace: { ratio: -1, resetsMs: NOW + 7 * DAY } },
+    liveFor: () => ({ spent: false, over: true, ratio: -1 }),
+  });
+  assert.equal(first.text, 'CODEX  OVER PACE');
+  assert.equal(first.stage, 1);
+  assert.equal(first.mult, 'FAST');
+
   // Ahead/on-pace live reading skips candidate (no false "REST 1M").
   const skipped = evalWorstPace({
     svc: {
@@ -423,7 +431,7 @@ test('BAR-6: burnNow treats non-finite/empty intoBucket as end-of-bucket (1), 0 
 
 // ── BAR-7: past comeBackAt dates when standingAt rewinds ────────────────────
 
-test('BAR-7: rewound standingAt rebases past comeBackAt onto wall-clock now across paceLive, standingText, guidePick, guideReason', () => {
+test('BAR-7: old samples never restart a past deadline or earn unsupported credit', () => {
   // Grok snapshot taken 10h ago when 6h behind -> raw catch-up was 4h ago (in the past).
   const reset = NOW + 5 * DAY;
   const measuredAt = NOW - 10 * HOUR;
@@ -452,33 +460,28 @@ test('BAR-7: rewound standingAt rebases past comeBackAt onto wall-clock now acro
   }
 
   const grokLive = ctx.liveFor('grok', NOW);
-  assert.ok(grokLive && grokLive.over);
-  assert.ok(grokLive.comeBackAt > NOW, 'rebased comeBackAt must be in the future');
-  assert.ok(Math.abs(grokLive.comeBackMs - 6 * HOUR) < 1000);
-  assert.equal(grokLive.comeBackAt - NOW, grokLive.comeBackMs);
+  assert.ok(grokLive && !grokLive.over);
+  assert.equal(grokLive.comeBackAt, 0);
+  assert.equal(grokLive.comeBackMs, 0);
+  assert.equal(grokLive.banked, 0);
+  assert.match(ctx.standingText('grok', NOW, false), /pace uncertain.*as of .*, used since/);
 
-  const st = ctx.standingText('grok', NOW, false);
-  assert.match(st, /come back in 6h if you stop now \(T\+360m\)/);
-  assert.match(st, /as of .*, used since/);
-
-  // guidePick must sort live Claude (3h) ahead of rebased Grok (6h).
+  // Only Claude still has a deficit on the current clock.
   const claudeLive = ctx.liveFor('claude', NOW);
   assert.ok(claudeLive && claudeLive.over);
   const g = ctx.guidePick([
     { id: 'grok', live: grokLive, fresh: true, blocked: false },
     { id: 'claude', live: claudeLive, fresh: true, blocked: false },
   ], '');
-  assert.equal(g.rest.length, 2);
-  assert.equal(g.rest[0].id, 'claude');
-  assert.equal(g.rest[1].id, 'grok');
+  assert.deepEqual(Array.from(g.rest, r => r.id), ['claude']);
 
-  // Burning 5h agy measured 15m ago when 9m behind -> rebased to NOW + 9m.
+  // The measured deficit expired six minutes ago, despite ongoing activity.
   const agyReset = NOW + 4 * HOUR;
   const agyMeasured = NOW - 15 * 60e3;
   const agyEl = 1 - (agyReset - agyMeasured) / (5 * HOUR);
   const agyLive = ctx.paceLive(agyEl + 9 * 60e3 / (5 * HOUR), agyReset, 5 * HOUR, agyMeasured, NOW);
-  assert.ok(agyLive.over && agyLive.comeBackAt > NOW);
-  assert.ok(Math.abs(agyLive.comeBackMs - 9 * 60e3) < 1000);
+  assert.equal(agyLive.over, false);
+  assert.equal(agyLive.comeBackMs, 0);
 
   // Wall-clock already past reset returns null even if standingAt was before reset.
   assert.equal(ctx.paceLive(0.5, NOW - 1000, WEEK, NOW - HOUR, NOW), null);
@@ -506,22 +509,23 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
     qml.indexOf('      readonly property int gaugeWidth:'),
     qml.indexOf('      function zoneAt(x)')
   );
-  const zoneAtSrc = extractFn('zoneAt');
-
-  function evalGraph(mask, width, local, gauges) {
+  const ctx = { Style: { space: n => n } };
+  ctx.graph = ctx;
+  vm.createContext(ctx);
+  for (const fn of ['normalizedOrder', 'laneGeometry', 'laneX', 'zoneAt']) vm.runInContext(extractFn(fn), ctx);
+  function evalGraph(mask, width, local, gauges, order = '') {
     const root = {
       showLocal: local, showGauges: gauges,
       zoneNone: -1, zoneClaude: 0, zoneCodex: 1, zoneGrok: 2, zoneLocal: 3, zoneKimi: 4, zoneZcode: 5, zoneAgy: 6,
     };
     agents.forEach((a, i) => root['show' + a] = Boolean(mask & (1 << i)));
-    for (const name of ['cloudAgents', 'codexMirrored', 'grokExtra', 'grokAsRight', 'kimiExtra', 'zcodeExtra', 'agyExtra']) {
-      const expr = qml.match(new RegExp('readonly property (?:int|bool) ' + name + ': ([^\\n]+)'))[1];
-      root[name] = vm.runInNewContext(expr, root);
-    }
-    const ctx = { root, width, Style: { space: n => n } };
-    ctx.graph = ctx;
+    root.visibleSubs = ctx.normalizedOrder(order).filter(id => mask & (1 << agents.findIndex(a => a.toLowerCase() === id)));
+    for (const name of ['cloudAgents', 'codexMirrored', 'grokExtra', 'grokAsRight', 'kimiExtra', 'zcodeExtra', 'agyExtra'])
+      root[name] = vm.runInNewContext(extractPropExpr(name), root);
+    Object.assign(ctx, { root, width });
     evalBindings(layoutSrc, ctx);
-    vm.runInNewContext(zoneAtSrc, ctx);
+    ctx.zones = ctx.laneGeometry(root.visibleSubs, ctx);
+    ctx.plates = vm.runInContext('(() => ' + extractPropBlock('plates') + ')()', ctx);
     return ctx;
   }
 
@@ -529,8 +533,8 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
   const localOnly = evalGraph(0, 150, true, true);
   assert.equal(localOnly.ruleWidth, 0);
   assert.equal(localOnly.localWidth, 150);
-  assert.equal(localOnly.localZoneStart, 0);
-  assert.equal(localOnly.localZoneWidth, 150);
+  assert.equal(localOnly.zones.local.from, 0);
+  assert.equal(localOnly.zones.local.span, 150);
   assert.equal(localOnly.zoneAt(0), 3);
   assert.equal(localOnly.zoneAt(75), 3);
   assert.equal(localOnly.zoneAt(149), 3);
@@ -539,46 +543,43 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
   // Negative width clamps localWidth to 0 (BAR-11).
   assert.equal(evalGraph(0, -10, true, false).localWidth, 0);
 
-  // BAR-15: every subset tiles [0, 300], hidden zones are 0, Grok sits left of Claude.
-  const grokLeft = evalGraph((1 << 0) | (1 << 2), 300, true, true); // Grok + Claude + Local
-  assert.equal(grokLeft.codexZoneWidth, 0);
-  assert.equal(grokLeft.kimiZoneWidth, 0);
-  assert.equal(grokLeft.grokZoneStart, 0);
-  assert.equal(grokLeft.grokZoneWidth, grokLeft.grokGaugeSpace + grokLeft.grokLaneWidth);
-  assert.equal(grokLeft.claudeZoneStart, grokLeft.grokZoneWidth);
-  assert.equal(grokLeft.claudeZoneWidth,
-    grokLeft.claudeGaugeSpace + grokLeft.claudeLaneWidth + grokLeft.ruleWidth / 2);
-
-  for (let mask = 0; mask < (1 << agents.length); mask++) {
-    for (const local of [false, true]) {
-      for (const gauges of [false, true]) {
-        const c = evalGraph(mask, 300, local, gauges);
-        const zones = [
-          ['agy', c.root.showAgy, c.agyZoneStart, c.agyZoneWidth],
-          ['grok', c.root.showGrok, c.grokZoneStart, c.grokZoneWidth],
-          ['claude', c.root.showClaude, c.claudeZoneStart, c.claudeZoneWidth],
-          ['codex', c.root.showCodex, c.codexZoneStart, c.codexZoneWidth],
-          ['kimi', c.root.showKimi, c.kimiZoneStart, c.kimiZoneWidth],
-          ['zcode', c.root.showZcode, c.zcodeZoneStart, c.zcodeZoneWidth],
-          ['local', local, c.localZoneStart, c.localZoneWidth],
-        ];
-        let sum = 0;
-        for (const [name, on, start, span] of zones) {
-          if (!on) assert.equal(span, 0, `hidden ${name} must have 0 zoneWidth (mask=${mask})`);
-          else {
-            assert.ok(span > 0, `visible ${name} must have >0 zoneWidth`);
-            assert.equal(c.zoneAt(start + span / 2), zoneIds[name], `zoneAt midpoint for ${name}`);
-          }
-          sum += span;
-        }
-        if (mask > 0 || local) {
-          assert.ok(Math.abs(sum - 300) < 1e-8, `zones must sum to 300 (mask=${mask}, local=${local}, got=${sum})`);
-        } else {
-          assert.equal(sum, 0);
-        }
-      }
+  function check(c) {
+    const ids = Array.from(c.root.visibleSubs);
+    if (c.root.showLocal) ids.push('local');
+    assert.equal(ids.length, c.plates.length);
+    let edge = 0;
+    for (const id of ids) {
+      const { from, span, x } = c.zones[id];
+      assert.ok(span > 0 && Math.abs(from - edge) < 1e-8);
+      assert.equal(c.zoneAt(from + span / 2), zoneIds[id], id);
+      assert.ok(x >= from - 1e-8);
+      const gauge = id === 'zcode' || id === 'local' ? 0 : c.gaugeGap + c.gaugeWidth;
+      const end = x + gauge + (id === 'local' ? c.localWidth : c[id + 'LaneWidth']);
+      assert.ok(end <= from + span + 1e-8);
+      assert.equal(c.zoneAt(x + 0.01), zoneIds[id]);
+      assert.equal(c.zoneAt(end - 0.01), zoneIds[id]);
+      edge += span;
     }
+    assert.ok(Math.abs(edge - (ids.length ? c.width : 0)) < 1e-8);
   }
+  for (let mask = 0; mask < 64; mask++)
+    for (const local of [false, true])
+      for (const gauges of [false, true]) check(evalGraph(mask, 300, local, gauges));
+
+  // Every full order runs against the real sizing and placement bindings.
+  let count = 0;
+  function walk(ids, remaining) {
+    if (remaining.length) {
+      for (const id of remaining) walk(ids.concat(id), remaining.filter(other => other !== id));
+      return;
+    }
+    const c = evalGraph(63, 600, true, true, ids.join(','));
+    assert.equal(c.showDivider, ids.indexOf('codex') === ids.indexOf('claude') + 1);
+    check(c);
+    count++;
+  }
+  walk([], Array.from(ctx.normalizedOrder('')));
+  assert.equal(count, 720);
 });
 
 // ── BAR-9: zoneAgy asOfText & flamesTooltip explanations ────────────────────
@@ -697,6 +698,7 @@ test('BAR-14 / PNL-10: stale focusLanes never blank strip and toggleLane filters
     let saved = null;
     const ctx = {
       focusLanes,
+      presentSubs: ['agy','grok','claude','codex','kimi','zcode'].filter(id => svc[id + 'Present']),
       svc,
       persist: (v) => { saved = v; },
     };

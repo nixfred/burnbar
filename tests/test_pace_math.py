@@ -150,6 +150,16 @@ class ReviewFixTests(unittest.TestCase):
         p = self.week(0.50, 0.50, [(NOW - 2 * HOUR, 0.50 - 2 * even), (NOW, 0.50)])
         self.assertEqual(p["stopInMs"], -1)
 
+    def test_exact_week_clock_is_independent_of_rounded_sample_id(self):
+        ns = load()
+        reset = NOW + 7 * DAY - 4 * HOUR + 28000
+        row = {"label": "Weekly (7-day)", "percent": 0.15, "resetsAt": iso(reset)}
+        p = ns["pace_for"](row, "codex|Weekly (7-day)", True)
+        self.assertEqual(p["resetsMs"], ns["window_id"](reset))
+        self.assertAlmostEqual(p["elapsed"], (4 * HOUR - 28000) / (7 * DAY))
+        self.assertEqual(p["backOnPaceAt"], reset - round(0.85 * 7 * DAY))
+        self.assertAlmostEqual(p["todayCeiling"], 0.85 * DAY / (reset - NOW))
+
     def test_a_fast_burn_still_gets_its_stop_time(self):
         p = self.week(0.30, 0.50, [(NOW - 2 * HOUR, 0.20), (NOW, 0.30)])   # 5%/h
         self.assertGreater(p["stopInMs"], 0)

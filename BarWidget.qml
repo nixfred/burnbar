@@ -8,15 +8,8 @@ import qs.Ui
 
 // Burn Bar: one live thermal instrument for every model this machine runs.
 //
-//   CLAUDE ◄── time ──┤ now ├── time ──► CODEX  │  GROK ──►  ║  GPU ──► seconds
-//
-// Lanes appear only for agents this machine actually uses. Claude burns on
-// the left and Codex on the right, both with their newest bucket against the
-// shared centre line, so the divider is always "now". Grok (Grok Build / CLI
-// under ~/.grok) rides after Codex when it is present, or takes a side of
-// the pair when Codex is not. Local intelligence, Ollama on a compute GPU,
-// stays bolted on the right behind a hard rule, and is omitted entirely when
-// no NVIDIA / AMD / Jetson GPU is detected. Intel iGPU does not count.
+// A single saved sequence orders the cloud lanes. Only adjacent Claude then
+// Codex share a mirrored "now" line. Compute stays on the right, on its own scale.
 //
 // This is a heat map first: COLOUR carries the magnitude, on a per-agent ramp
 // that runs cold ember → agent identity → amber → white-hot. Height is only a
@@ -83,7 +76,7 @@ BarWidget {
   readonly property bool showCodex: (svc ? svc.codexPresent : false) && focusOk("codex")
   readonly property bool showGrok: (svc ? svc.grokPresent : false) && focusOk("grok")
   readonly property int cloudAgents: (showClaude ? 1 : 0) + (showCodex ? 1 : 0) + (showGrok ? 1 : 0) + (showKimi ? 1 : 0) + (showZcode ? 1 : 0) + (showAgy ? 1 : 0)
-  readonly property bool codexMirrored: showClaude && showCodex
+  readonly property bool codexMirrored: showClaude && showCodex && visibleSubs.indexOf("codex") === visibleSubs.indexOf("claude") + 1
   readonly property bool grokExtra: showGrok && showClaude && showCodex
   // Grok sits left of Claude (beside Antigravity), so it never takes the
   // mirrored right side of the Claude/Codex "now" divider.
@@ -720,7 +713,7 @@ BarWidget {
 
   // The cockpit's two view choices live with the lanes, because the same right
   // click menu sets all three. "budget" leads each card with how much of the
-  // plan is gone and whether it will last; "tokens" leads with raw burn.
+  // plan is left and how to pace it. "tokens" leads with raw burn.
   readonly property string heroMode: String(setting("hero", "budget")) === "tokens" ? "tokens" : "budget"
   function setHeroMode(mode) { persist({ hero: mode === "tokens" ? "tokens" : "budget" }) }
   // Fred, 2026-09-20: "I really don't care about the 5hr window so make that
@@ -751,17 +744,32 @@ BarWidget {
     else persist({ lanes: next.join(","), focus: "" })
   }
 
-  // Every lane this machine knows about, in strip order.
-  function knownLanes() {
-    var out = []
-    if (svc && svc.agyPresent) out.push("agy")
-    if (svc && svc.grokPresent) out.push("grok")
-    if (svc && svc.claudePresent) out.push("claude")
-    if (svc && svc.codexPresent) out.push("codex")
-    if (svc && svc.kimiPresent) out.push("kimi")
-    if (svc && svc.zcodePresent) out.push("zcode")
-    if (svc && svc.localEnabled && svc.hasComputeGpu) out.push("local")
+  // Save all providers, including ones absent on this machine. Moving a row
+  // swaps only the two present providers, leaving every missing slot intact.
+  function normalizedOrder(raw) {
+    var defaults = ["agy", "grok", "claude", "codex", "kimi", "zcode"]
+    var parts = String(raw || "").toLowerCase().split(",").concat(defaults), out = []
+    for (var i = 0; i < parts.length; i++) {
+      var id = parts[i].trim()
+      if (defaults.indexOf(id) >= 0 && out.indexOf(id) < 0) out.push(id)
+    }
     return out
+  }
+  readonly property var laneOrder: normalizedOrder(setting("laneOrder", ""))
+  readonly property var presentSubs: laneOrder.filter(function(id) { return !!svc && !!svc[id + "Present"] })
+  readonly property var visibleSubs: presentSubs.filter(function(id) { return root.focusOk(id) })
+  function knownLanes() {
+    var out = presentSubs.slice()
+    if (svc && svc.localEnabled && svc.hasComputeGpu && !svc.sameBoxAsHex) out.push("local")
+    return out
+  }
+  function moveLane(id, step) {
+    var at = presentSubs.indexOf(id), to = at + step
+    if (at < 0 || (step !== -1 && step !== 1) || to < 0 || to >= presentSubs.length) return
+    var next = laneOrder.slice(), other = presentSubs[to]
+    next[next.indexOf(id)] = other
+    next[laneOrder.indexOf(other)] = id
+    persist({ laneOrder: next.join(",") })
   }
 
   // What the right-click menu offers to re-arm, and what it says it will.
@@ -1035,10 +1043,10 @@ BarWidget {
     var r = Number(ratio), p = Number(percent)
     // Within 5% of an even spend is on pace everywhere: the panel already
     // refused to print a multiplier there while the badge said "1.0x OVER".
-    if (!(r > 1.05)) return 0
     // 99.5% rounds to "100%" everywhere it is printed, so it is spent here too:
     // a headline saying 100% over a badge still breathing "slow down" disagrees.
     if (p >= 0.995) return 4
+    if (!(r > 1.05)) return 0
     if (r > 2.5) return 3
     if (r > 1.5) return 2
     return 1
@@ -1181,9 +1189,10 @@ BarWidget {
         id: id, label: rows[i][0], pace: pace, live: live,
         ack: !!(stopAck && Number(stopAck.stage) >= 1 && Number(stopAck.resets) === stopResets),
       })
-      var r = Number(pace.ratio)
-      if (!(r > 1.05)) continue
-      var stage = paceStage(r, rows[i][3])
+      var r = live ? Number(live.ratio) : Number(pace.ratio)
+      if (live ? !live.over && !live.spent : !(r > 1.05)) continue
+      // At the reset instant there is no meaningful ratio yet.
+      var stage = live && live.over && !live.spent && !(r >= 0) ? 1 : paceStage(r, rows[i][3])
       if (!(stage > 0)) continue
       if (!(stage > best.stage || (stage === best.stage && r > best.ratio))) continue
       // The window instance, not a moving target: backOnPaceAt shifts with every
@@ -1192,14 +1201,11 @@ BarWidget {
       // Answered already, and nothing has got worse since: stay quiet.
       var seen = root.paceAck ? root.paceAck[key] : null
       if (seen && Number(seen.stage) >= stage && Number(seen.resets) === resets) continue
-      // What to DO, not how bad: "7.6x OVER" made Fred ask whether 1.0x meant
-      // on target. A multiplier is data; "rest it 7 hours" is guidance. The
-      // colour and the pulse still carry the severity.
-      if (live && !live.spent && !live.over) continue
-      var mult = (r >= 10 ? Math.round(r) : r.toFixed(1)) + "x"
-      var word = !live ? mult + " OVER" : live.spent ? "SPENT" : "REST " + spanShort(live.comeBackMs)
+      // A pace warning is advisory. Only an exhausted window has to reset.
+      var mult = r >= 0 ? (r >= 10 ? Math.round(r) : r.toFixed(1)) + "x" : "FAST"
+      var word = !live ? mult + " OVER" : live.spent ? "SPENT" : "OVER PACE"
       best = { text: rows[i][0] + "  " + word,
-               short: word, third: !live || live.spent ? word : spanShort(live.comeBackMs), mult: mult,
+               short: word, third: !live || live.spent ? word : "FAST", mult: mult,
                stage: stage, key: key, resets: resets,
                color: stage >= 2 || r > 1.5 ? urgent : Qt.lighter(urgent, 1.35), ratio: r }
     }
@@ -1247,11 +1253,16 @@ BarWidget {
   function paceLive(percent, resetsMs, windowMs, nowMs, wallNowMs) {
     var p = Number(percent), reset = Number(resetsMs), span = Number(windowMs), now = Number(nowMs)
     var wall = wallNowMs === undefined ? now : Number(wallNowMs)
-    if (!(p >= 0) || !(reset > 0) || !(span > 0) || !(now > 0) || !(wall > 0) || now >= reset || wall >= reset) return null
+    if (typeof percent !== "number" || !isFinite(p) || !isFinite(reset) || !isFinite(span)
+        || !(p >= 0) || !(reset > 0) || !(span > 0) || !(now > 0) || !(wall > 0) || now >= reset || wall >= reset) return null
     p = Math.min(1, p)
-    var left = reset - now
+    // Usage can be an older sample. The schedule still advances to wall time.
+    // Never restart a past catch-up timer from the current moment.
+    var left = reset - wall
     var e = Math.max(0, Math.min(1, 1 - left / span))
-    var out = { used: p, elapsed: e, leftMs: Math.max(0, reset - wall), windowMs: span, resetsMs: reset,
+    var out = { used: p, elapsed: e, leftMs: left, windowMs: span, resetsMs: reset,
+                ratio: e > 0 ? p / e : -1,
+                daily: (1 - p) * Math.min(1, 86400000 / left),
                 banked: 0, bankedMs: 0, behind: 0, over: false, comeBackAt: 0, comeBackMs: 0,
                 room: 0, spent: p >= 0.995 }
     if (out.spent) {
@@ -1264,27 +1275,17 @@ BarWidget {
       out.comeBackMs = Math.max(0, reset - wall)
     } else if (e > p) {
       // The share of the plan an even spend would have used by now and did not.
-      out.banked = e - p
+      // Do not earn new credit for an interval with unmeasured activity.
+      out.banked = Math.max(0, Math.min(e, 1 - (reset - now) / span) - p)
       out.bankedMs = out.banked * span
     } else if (p > e) {
       out.behind = p - e
       // "Over" is the same judgement the verdict pill makes: more than 5% past
       // an even spend, and by at least a whole percent of the plan. Inside that
       // grace a sub is on pace, not told to go away.
-      out.over = out.behind > 0.01 && (e <= 0 || p / e > 1.05)
-      // Stop now and the even-spend line catches up when elapsed reaches used.
-      // When standingAt rewound to an older measurement (burning or outrun
-      // snapshot), rebase an already-passed catch-up time onto wall-clock now
-      // so we never print a past timestamp or sort a stale past date first.
-      var rawAt = Math.min(reset, reset - span * (1 - p))
-      var rawMs = Math.max(0, rawAt - now)
-      if (wall > now && rawAt <= wall) {
-        out.comeBackAt = Math.min(reset, wall + rawMs)
-        out.comeBackMs = Math.max(0, out.comeBackAt - wall)
-      } else {
-        out.comeBackAt = rawAt
-        out.comeBackMs = Math.max(0, rawAt - wall)
-      }
+      out.over = out.behind > 0.01 + 1e-12 && p > e * 1.05 + 1e-12
+      out.comeBackAt = Math.min(reset, Math.round(reset - span * (1 - p)))
+      out.comeBackMs = Math.max(0, out.comeBackAt - wall)
     }
     // What is left of the plan over what is left of the clock. 1 is exactly on
     // pace, 2 means the rest of the window can take twice an even spend. The
@@ -1360,9 +1361,10 @@ BarWidget {
     void (svc ? svc.limitsTick : 0)
     void root.buckets
     var now = Date.now(), rows = []
-    var subs = [["agy", showAgy], ["grok", showGrok], ["claude", showClaude], ["codex", showCodex], ["kimi", showKimi], ["zcode", showZcode]]
-    for (var i = 0; i < subs.length; i++)
-      if (subs[i][1]) rows.push({ id: subs[i][0], state: paceFlameState(liveFor(subs[i][0], now)), burn: laneBurn(subs[i][0], now) })
+    for (var i = 0; i < visibleSubs.length; i++) {
+      var id = visibleSubs[i]
+      rows.push({ id: id, state: paceFlameState(liveFor(id, now)), burn: laneBurn(id, now) })
+    }
     return rows
   }
 
@@ -1443,7 +1445,7 @@ BarWidget {
     // "Use it or lose it" is about the calendar, not the window: 15% of a month
     // is four and a half days, and crying wolf that early gets the chip ignored.
     var LOSE_IT_MS = 72 * 3600000, LOSE_IT_SHARE = 0.15, LOSE_IT_LEFT = 0.10
-    var out = { count: 0, pick: "", next: "", urgent: false, room: 0, rest: [], ahead: 0 }
+    var out = { count: 0, readable: 0, blocked: 0, pick: "", next: "", urgent: false, room: 0, rest: [], ahead: 0 }
     var list = rows || []
     var ok = [], i
     for (i = 0; i < list.length; i++) {
@@ -1451,6 +1453,8 @@ BarWidget {
       if (!r || !r.id) continue
       out.count++
       if (!r.live || !r.fresh) continue
+      out.readable++
+      if (r.blocked) out.blocked++
       if (r.live.over || r.live.spent)
         out.rest.push({ id: r.id, comeBackAt: r.live.comeBackAt, spent: r.live.spent, behind: r.live.behind })
       // A snapshot may have been outrun by use nobody measured, so it has to
@@ -1550,6 +1554,11 @@ BarWidget {
   // back to it when no longer window exists.
   function primaryLimit(id) {
     var rows = subLimits(id), i
+    // Match the service gauge when a weekly row rolls over before the session.
+    if (id === "agy" && svc && svc.agyWeekly < 0) {
+      for (i = 0; i < rows.length; i++)
+        if (isSessionLabel(rows[i].label) && limitUsable(id, rows[i])) return rows[i]
+    }
     for (i = 0; i < rows.length; i++)
       if (/^weekly/i.test(String(rows[i].label || ""))) return rows[i]
     for (i = 0; i < rows.length; i++)
@@ -1567,7 +1576,7 @@ BarWidget {
     var meta = subMeta(id)
     if (svc.limitsStale(meta.measuredAt, meta.live)) return false
     if (svc.limitExpired(limit)) return false
-    return Number(limit.percent) >= 0
+    return typeof limit.percent === "number" && isFinite(limit.percent) && limit.percent >= 0
   }
   // A snapshot (Grok logs its credits only when Grok starts) cannot be
   // re-measured, so it is never treated as exact: it needs five times the margin
@@ -1638,7 +1647,7 @@ BarWidget {
     if (!session || !(Number(session.percent) >= 0)) return calm
     if (weekLive && weekLive.spent) return calm
     var pace = session.pace || {}
-    var reset = Number(pace.resetsMs) || Date.parse(String(session.resetsAt || "")) || 0
+    var reset = Date.parse(String(session.resetsAt || "")) || Number(pace.resetsMs) || 0
     var now = Number(nowMs) || Date.now()
     var live = paceLive(session.percent, reset, Number(pace.windowMs) || 5 * 3600000, now)
     if (!live) return calm
@@ -1716,7 +1725,7 @@ BarWidget {
     var now = Number(nowMs) || Date.now()
     var prim = primaryLimit(id)
     var sameAsPrimary = !!(prim && /session|5-hour/i.test(String(prim.label || "")))
-    var h = sessionHeat(s, sameAsPrimary ? null : liveFor(id, now), standingAt(id, now))
+    var h = sessionHeat(s, sameAsPrimary ? null : liveFor(id, now), now)
     h.agent = id
     return h
   }
@@ -1749,8 +1758,8 @@ BarWidget {
   // leaving would let "banked" climb between probes and then jump back down.
   //   · resting: the present. Nothing is being spent, the figure still holds,
   //     and banked time really does grow a second every second.
-  //   · burning: the last measurement. The clocks hold still until it is
-  //     re-measured, and the words say "if you stop".
+  //   · burning: only credit earned at the last measurement is safe to bank.
+  //     The reset and even-pace clocks keep running.
   //   · a snapshot that has been used since: the snapshot's own moment, which
   //     is exactly what "as of Sat 9:20 PM" claims.
   function standingAt(id, nowMs) {
@@ -1762,7 +1771,7 @@ BarWidget {
   function liveFor(id, nowMs) {
     var limit = primaryLimit(id)
     if (!limitUsable(id, limit) || !limit.pace) return null
-    var reset = Number(limit.pace.resetsMs) || Date.parse(String(limit.resetsAt || ""))
+    var reset = Date.parse(String(limit.resetsAt || "")) || Number(limit.pace.resetsMs)
     var wall = Number(nowMs) || Date.now()
     return paceLive(limit.percent, reset, limit.pace.windowMs, standingAt(id, wall), wall)
   }
@@ -1815,7 +1824,9 @@ BarWidget {
     // what they are using.
     if (g.pick !== "" && pickBurning()) return "Keep using " + subName(g.pick)
     if (g.pick !== "") return "Use " + subName(g.pick) + (g.urgent ? " now" : " next")
-    if (g.rest.length > 0) return "Nothing has spare budget"
+    if (g.rest.length > 0) return "Above pace"
+    if (g.blocked > 0) return "Session limit near"
+    if (g.readable < g.count) return "Partial readings"
     return "Everything is on pace"
   }
   function pickBurning() { return guidance && guidance.pick !== "" && subBurning(guidance.pick) }
@@ -1841,13 +1852,14 @@ BarWidget {
       var restLive = liveFor(first.id, now)
       var at = restLive && restLive.comeBackAt > now ? restLive.comeBackAt : first.comeBackAt
       if (at > now) {
-        return "first back on pace: " + subName(first.id) + ", "
-          + (first.spent ? "at its reset " : "") + Qt.formatDateTime(new Date(at), "ddd h:mm AP")
+        return subName(first.id) + (first.spent ? " resets " : " reaches even pace if idle by ") + Qt.formatDateTime(new Date(at), "ddd h:mm AP")
           + " (in " + spanWords(at - now) + ")"
       }
       return subName(first.id) + " is nearly back on pace"
     }
-    return "use whichever you like: spend evenly and every plan makes it"
+    if (g.blocked > 0) return "Check the short windows before switching plans."
+    if (g.readable < g.count) return "Waiting for current limits before comparing all plans."
+    return "No plan needs a change of pace."
   }
   // One line for one subscription: banked when ahead, a way back when behind.
   // Never both, and never "banked" on a sub that is behind.
@@ -1857,13 +1869,15 @@ BarWidget {
     if (!live) return ""
     if (live.spent) return "spent  ·  back at the reset in " + spanWords(live.comeBackMs)
     if (live.over)
-      return "come back in " + spanWords(live.comeBackMs) + " if you stop now ("
+      return Math.round(live.used * 100) + "% used vs " + (live.elapsed * 100).toFixed(1) + "% elapsed"
+        + (live.leftMs >= 86400000 ? "  ·  " + (live.daily * 100).toFixed(1) + "%/day left" : "")
+        + "\neven pace in " + spanWords(live.comeBackMs) + " if idle ("
         + Qt.formatDateTime(new Date(live.comeBackAt), "ddd h:mm AP") + ")"
         + (bare !== true && asOfText(id) !== "" ? "  ·  " + asOfText(id) : "")
     if (live.banked >= 0.01)
       return Math.round(live.banked * 100) + "% banked, about " + spanWords(live.bankedMs) + " ahead"
         + (bare !== true && asOfText(id) !== "" ? "  ·  " + asOfText(id) : "")
-    return "on pace"
+    return snapshotOutrun(id) ? "pace uncertain  ·  " + asOfText(id) : "on pace"
   }
 
   // The chip on the strip when there is no warning to show: the sub to use.
@@ -2311,16 +2325,15 @@ BarWidget {
     id: gauge
     property real percent: 0
     property color accent: "#ffffff"
-    // Pace: how far over an even spend this window runs, and how far through
-    // the window we are. -1 in either means "no claim" - a snapshot row, or
-    // the first moments of a window where any spend divides by nearly zero.
-    property real ratio: -1
-    property real elapsed: -1
-    readonly property bool overPace: ratio > 1.0
+    required property string agent
+    readonly property var live: root.liveFor(agent, Date.now())
+    readonly property real ratio: live ? live.ratio : -1
+    readonly property real elapsed: live ? live.elapsed : -1
+    readonly property bool overPace: !!live && live.over
     // Over budget is a colour, not a number to read: urgent past 1.25x, warmer
     // between 1.0 and 1.25x, and the ordinary quota colour when under pace.
-    readonly property color paceColor: ratio > 1.25 ? Commons.Color.urgent
-      : ratio > 1.0 ? Qt.lighter(Commons.Color.urgent, 1.35)
+    readonly property color paceColor: overPace && (ratio > 1.25 || percent >= 0.995) ? Commons.Color.urgent
+      : overPace ? Qt.lighter(Commons.Color.urgent, 1.35)
       : root.gaugeColor(gauge.percent)
     // Negative means the service would not vouch for the number: the record
     // is stale or its window rolled over. An unknown gauge is an empty,
@@ -2573,7 +2586,7 @@ BarWidget {
         : root.cloudAgents === 0 ? Math.max(0, width) : Math.max(0, Math.round(width * 0.25))
       readonly property int ruleWidth: root.showLocal && root.cloudAgents > 0 ? Style.space(4) : 0
       readonly property int grokSep: Style.space(2)
-      readonly property bool showDivider: (root.showClaude && root.showCodex) || root.grokAsRight
+      readonly property bool showDivider: root.codexMirrored
       // Zcode draws no gauge (no quota to show), so it must not buy gauge
       // space either, or the strip grows dead pixels at its right end.
       readonly property int gaugeAgents: (root.showClaude ? 1 : 0) + (root.showCodex ? 1 : 0)
@@ -2630,80 +2643,55 @@ BarWidget {
         : root.agyExtra ? extraAgyW
         : sideWidth
 
-      // Zone spans, used for both the tinted plates and hit-testing. Derived
-      // from the same numbers that lay the lanes out, so a plate can never
-      // drift out from under the instrument it is naming.
-      readonly property real agyGaugeSpace: root.showGauges && root.showAgy ? gaugeWidth + gaugeGap : 0
-      readonly property real claudeGaugeSpace: root.showGauges && root.showClaude ? gaugeWidth + gaugeGap : 0
-      readonly property real codexGaugeSpace: root.showGauges && root.showCodex ? gaugeGap + gaugeWidth : 0
-      readonly property real grokGaugeSpace: root.showGauges && root.showGrok ? gaugeGap + gaugeWidth : 0
-      readonly property real kimiGaugeSpace: root.showGauges && root.showKimi ? gaugeGap + gaugeWidth : 0
-      // Half of the hard rule belongs to whichever visible cloud lane sits rightmost.
-      readonly property string lastCloudZone: root.showZcode ? "zcode"
-        : root.showKimi ? "kimi"
-        : root.showCodex ? "codex"
-        : root.showClaude ? "claude"
-        : root.showGrok ? "grok"
-        : root.showAgy ? "agy"
-        : ""
-      readonly property real agyZoneStart: 0
-      readonly property real agyZoneWidth: root.showAgy
-        ? agyGaugeSpace + agyLaneWidth + agySepSpace + (lastCloudZone === "agy" ? ruleWidth / 2 : 0) : 0
-      readonly property real grokZoneStart: agyZoneStart + agyZoneWidth
-      readonly property real grokZoneWidth: root.showGrok
-        ? grokGaugeSpace + grokLaneWidth + grokSepSpace
-          + (lastCloudZone === "grok" ? ruleWidth / 2 : 0) : 0
-      readonly property real claudeZoneStart: grokZoneStart + grokZoneWidth
-      readonly property real claudeZoneWidth: root.showClaude
-        ? claudeGaugeSpace + claudeLaneWidth + (showDivider ? dividerWidth / 2 : 0)
-          + (lastCloudZone === "claude" ? ruleWidth / 2 : 0) : 0
-      readonly property real codexZoneStart: claudeZoneStart + claudeZoneWidth
-      readonly property real codexZoneWidth: root.showCodex
-        ? (showDivider ? dividerWidth / 2 : 0) + codexLaneWidth + codexGaugeSpace
-          + (lastCloudZone === "codex" ? ruleWidth / 2 : 0) : 0
-      readonly property real kimiZoneStart: codexZoneStart + codexZoneWidth
-      readonly property real kimiZoneWidth: root.showKimi
-        ? kimiSepSpace + kimiLaneWidth + kimiGaugeSpace
-          + (lastCloudZone === "kimi" ? ruleWidth / 2 : 0) : 0
-      readonly property real zcodeZoneStart: kimiZoneStart + kimiZoneWidth
-      readonly property real zcodeZoneWidth: root.showZcode
-        ? zcodeSepSpace + zcodeLaneWidth + (lastCloudZone === "zcode" ? ruleWidth / 2 : 0) : 0
-      readonly property real localZoneStart: zcodeZoneStart + zcodeZoneWidth
-      readonly property real localZoneWidth: root.showLocal ? Math.max(0, width - localZoneStart) : 0
+      // Zone spans are the single layout for painting, hit testing and labels.
+      // Divide the existing gap budget between neighbours. Each owns half a
+      // gap, including the special divider between adjacent Claude and Codex.
+      readonly property var zones: laneGeometry(root.visibleSubs, graph)
 
-      function zoneAt(x) {
-        if (root.showAgy && x < grokZoneStart) return root.zoneAgy
-        if (root.showGrok && x < claudeZoneStart) return root.zoneGrok
-        if (root.showClaude && x < codexZoneStart) return root.zoneClaude
-        if (root.showCodex && x < kimiZoneStart) return root.zoneCodex
-        if (root.showKimi && x < zcodeZoneStart) return root.zoneKimi
-        if (root.showZcode && (!root.showLocal || x < localZoneStart)) return root.zoneZcode
-        if (root.showLocal) return root.zoneLocal
-        if (root.showZcode) return root.zoneZcode
-        if (root.showKimi) return root.zoneKimi
-        if (root.showCodex) return root.zoneCodex
-        if (root.showClaude) return root.zoneClaude
-        if (root.showGrok) return root.zoneGrok
-        return root.showAgy ? root.zoneAgy : root.zoneNone
+      function laneGeometry(ids, g) {
+        var out = {}, x = 0, edge = 0
+        var gaps = Math.max(1, ids.length - 1 - (g.showDivider ? 1 : 0))
+        var gap = (g.grokSepSpace + g.kimiSepSpace + g.zcodeSepSpace + g.agySepSpace) / gaps
+        for (var i = 0; i < ids.length; i++) {
+          var id = ids[i], last = i === ids.length - 1
+          var after = last ? g.ruleWidth : (g.showDivider && id === "claude" ? g.dividerSpace : gap)
+          var w = g[id + "LaneWidth"] + (id === "zcode" ? 0 : g.gaugeWidth + g.gaugeGap)
+          var end = x + w + after / 2
+          out[id] = { x: x, from: edge, span: end - edge }
+          edge = end
+          x += w + after
+        }
+        out.local = { x: x, from: edge, span: Math.max(0, g.width - edge) }
+        return out
       }
+      function laneX(id) { return zones[id] ? zones[id].x : 0 }
+      readonly property var plates: {
+        var tags = { agy: root.zoneAgy, grok: root.zoneGrok, claude: root.zoneClaude,
+                     codex: root.zoneCodex, kimi: root.zoneKimi, zcode: root.zoneZcode, local: root.zoneLocal }
+        var ids = root.visibleSubs.slice(), out = []
+        if (root.showLocal) ids.push("local")
+        for (var i = 0; i < ids.length; i++) {
+          var z = zones[ids[i]]
+          if (z) out.push({ zone: tags[ids[i]], from: z.from, span: z.span })
+        }
+        return out
+      }
+      function zoneAt(x) {
+        for (var i = 0; i < plates.length; i++)
+          if (x < plates[i].from + plates[i].span) return plates[i].zone
+        return plates.length ? plates[plates.length - 1].zone : root.zoneNone
+      }
+      onPlatesChanged: if (zoneHover && zoneHover.containsMouse) root.updateZone(zoneHover.mouseX)
 
       // Tinted plates: the cheapest possible answer to "where does Claude end
       // and Codex begin". Always faintly on, so the three sections are legible
       // at a glance; brighter under the pointer, so hovering confirms which one
       // the tooltip is talking about.
       Repeater {
-        model: [
-          { zone: root.zoneAgy, from: graph.agyZoneStart, span: graph.agyZoneWidth, on: root.showAgy },
-          { zone: root.zoneGrok, from: graph.grokZoneStart, span: graph.grokZoneWidth, on: root.showGrok },
-          { zone: root.zoneClaude, from: graph.claudeZoneStart, span: graph.claudeZoneWidth, on: root.showClaude },
-          { zone: root.zoneCodex, from: graph.codexZoneStart, span: graph.codexZoneWidth, on: root.showCodex },
-          { zone: root.zoneKimi, from: graph.kimiZoneStart, span: graph.kimiZoneWidth, on: root.showKimi },
-          { zone: root.zoneZcode, from: graph.zcodeZoneStart, span: graph.zcodeZoneWidth, on: root.showZcode },
-          { zone: root.zoneLocal, from: graph.localZoneStart, span: graph.localZoneWidth, on: root.showLocal }
-        ]
+        model: graph.plates
         delegate: Item {
           required property var modelData
-          visible: modelData.on && modelData.span > 0
+          visible: modelData.span > 0
           x: modelData.from
           width: modelData.span
           height: graph.height + Style.spaceReal(4)
@@ -2737,17 +2725,16 @@ BarWidget {
         }
       }
 
-      // Google Antigravity quota gauge and lane, far left.
+      // Gauges move with their subscription, even with other lanes hidden.
       QuotaGauge {
         id: agyGauge
         visible: root.showGauges && root.showAgy
         width: visible ? graph.gaugeWidth : 0
         height: parent.height
-        anchors.left: parent.left
+        x: graph.laneX("agy")
         anchors.verticalCenter: parent.verticalCenter
         percent: root.svc ? Math.min(1, root.svc.agyQuota) : -1
-        ratio: root.svc && root.svc.agyQuotaPace ? Number(root.svc.agyQuotaPace.ratio) : -1
-        elapsed: root.svc && root.svc.agyQuotaPace ? Number(root.svc.agyQuotaPace.elapsed) : -1
+        agent: "agy"
         accent: root.agyHot
       }
 
@@ -2767,26 +2754,16 @@ BarWidget {
         levelAt: function(i) { return root.agyLevel(i) }
       }
 
-      Item {
-        id: agySeparator
-        visible: root.agyExtra
-        width: root.agyExtra ? graph.grokSep : 0
-        height: parent.height
-        anchors.left: agyLane.right
-        anchors.verticalCenter: parent.verticalCenter
-      }
-
-      // Grok quota gauge and lane, left of Claude.
+      // Grok quota gauge and lane.
       QuotaGauge {
         id: grokGauge
         visible: root.showGauges && root.showGrok
         width: visible ? graph.gaugeWidth : 0
         height: parent.height
-        anchors.left: agySeparator.right
+        x: graph.laneX("grok")
         anchors.verticalCenter: parent.verticalCenter
         percent: root.svc ? Math.min(1, root.svc.grokWeekly) : -1
-        ratio: root.svc && root.svc.grokWeeklyPace ? Number(root.svc.grokWeeklyPace.ratio) : -1
-        elapsed: root.svc && root.svc.grokWeeklyPace ? Number(root.svc.grokWeeklyPace.elapsed) : -1
+        agent: "grok"
         accent: root.grokHot
       }
 
@@ -2819,35 +2796,16 @@ BarWidget {
         opacity: root.grokFlash * 0.55
       }
 
-      // Soft sep after Grok so the mirrored Claude/Codex instrument stays whole.
-      Item {
-        id: grokSeparator
-        visible: root.grokExtra
-        width: root.grokExtra ? graph.grokSep : 0
-        height: parent.height
-        anchors.left: grokLane.right
-        anchors.verticalCenter: parent.verticalCenter
-        Rectangle {
-          anchors.centerIn: parent
-          width: 1
-          height: parent.height * 0.7
-          color: root.grokHot
-          border.width: 0
-          opacity: 0.28
-        }
-      }
-
       // Claude weekly fuel gauge.
       QuotaGauge {
         id: claudeGauge
         visible: root.showGauges && root.showClaude
         width: visible ? graph.gaugeWidth : 0
         height: parent.height
-        anchors.left: grokSeparator.right
+        x: graph.laneX("claude")
         anchors.verticalCenter: parent.verticalCenter
         percent: root.svc ? Math.min(1, root.svc.claudeWeekly) : -1
-        ratio: root.svc && root.svc.claudeWeeklyPace ? Number(root.svc.claudeWeeklyPace.ratio) : -1
-        elapsed: root.svc && root.svc.claudeWeeklyPace ? Number(root.svc.claudeWeeklyPace.elapsed) : -1
+        agent: "claude"
         accent: root.claudeHot
       }
 
@@ -2946,7 +2904,7 @@ BarWidget {
         visible: root.showCodex
         width: graph.codexLaneWidth
         height: parent.height
-        anchors.left: divider.right
+        x: graph.laneX("codex")
         anchors.verticalCenter: parent.verticalCenter
         count: root.cellCount
         cold: root.codexCold; warm: root.codexWarm; hot: root.codexHot
@@ -2994,18 +2952,8 @@ BarWidget {
         anchors.leftMargin: visible ? graph.gaugeGap : 0
         anchors.verticalCenter: parent.verticalCenter
         percent: root.svc ? Math.min(1, root.svc.codexWeekly) : -1
-        ratio: root.svc && root.svc.codexWeeklyPace ? Number(root.svc.codexWeeklyPace.ratio) : -1
-        elapsed: root.svc && root.svc.codexWeeklyPace ? Number(root.svc.codexWeeklyPace.elapsed) : -1
+        agent: "codex"
         accent: root.codexHot
-      }
-
-      Item {
-        id: kimiSeparator
-        visible: root.kimiExtra
-        width: root.kimiExtra ? graph.grokSep : 0
-        height: parent.height
-        anchors.left: codexGauge.right
-        anchors.verticalCenter: parent.verticalCenter
       }
 
       ThermalLane {
@@ -3013,7 +2961,7 @@ BarWidget {
         visible: root.showKimi
         width: graph.kimiLaneWidth
         height: parent.height
-        anchors.left: kimiSeparator.right
+        x: graph.laneX("kimi")
         anchors.verticalCenter: parent.verticalCenter
         count: root.cellCount
         cold: root.kimiCold; warm: root.kimiWarm; hot: root.kimiHot
@@ -3034,18 +2982,8 @@ BarWidget {
         // The monthly credit pool is the one that runs out; the 5-hour window
         // refills on its own. -1 when it has not been read, never a false 0%.
         percent: root.svc ? root.svc.kimiMonthly : -1
-        ratio: root.svc && root.svc.kimiMonthlyPace ? Number(root.svc.kimiMonthlyPace.ratio) : -1
-        elapsed: root.svc && root.svc.kimiMonthlyPace ? Number(root.svc.kimiMonthlyPace.elapsed) : -1
+        agent: "kimi"
         accent: root.kimiHot
-      }
-
-      Item {
-        id: zcodeSeparator
-        visible: root.zcodeExtra
-        width: root.zcodeExtra ? graph.grokSep : 0
-        height: parent.height
-        anchors.left: kimiGauge.right
-        anchors.verticalCenter: parent.verticalCenter
       }
 
       ThermalLane {
@@ -3053,7 +2991,7 @@ BarWidget {
         visible: root.showZcode
         width: graph.zcodeLaneWidth
         height: parent.height
-        anchors.left: zcodeSeparator.right
+        x: graph.laneX("zcode")
         anchors.verticalCenter: parent.verticalCenter
         count: root.cellCount
         cold: root.zcodeCold; warm: root.zcodeWarm; hot: root.zcodeHot
@@ -3073,10 +3011,7 @@ BarWidget {
         visible: root.showLocal && root.cloudAgents > 0
         width: graph.ruleWidth
         height: parent.height
-        // After the LAST cloud lane: every hidden item before zcodeLane
-        // collapses to width 0 and leftMargin 0, so zcodeLane.right is always
-        // the exact right edge of the last visible cloud lane.
-        anchors.left: zcodeLane.right
+        x: graph.laneX("local") - graph.ruleWidth
         anchors.verticalCenter: parent.verticalCenter
 
         Rectangle {

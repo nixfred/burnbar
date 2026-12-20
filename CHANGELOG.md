@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.2.1 (2026-12-19)
+
+- Antigravity sync can match an account with a missing tier label when the
+  five-hour and weekly resets agree exactly. Conflicting tiers stay separate.
+
 ## 3.2.0 (2026-12-19)
 
 Release milestone `milestone/burnbar-insights-2026-12-19`.

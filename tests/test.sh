@@ -300,6 +300,7 @@ echo "$offline" | jq -e '.online == false and .load == 0' >/dev/null \
   || fail "offline probe did not report a clean offline object"
 ok "local probe degrades to offline JSON"
 
+run_quiet "5-hour heat regression" python3 -m unittest discover -s tests -p 'test_session_heat.py' -q
 echo "== collector against a fixture =="
 unset KIMI_API_KEY KIMI_BASE_URL AGY_DIR GROK_BOT_STORE \
   BURNBAR_LOCAL_HOST BURNBAR_METER_UNIT BURNBAR_NO_LOCAL \
@@ -370,7 +371,7 @@ jq -e '.presence.claude == true and .presence.codex == true and .presence.grok =
 
 # Claude and Codex records are re-probed by Burn Bar, so age condemns them.
 # Grok is a snapshot tailed from Grok Bot's log, which writes it only at startup;
-# it must be marked so the panel judges it by its billing window instead of age.
+# the panel needs this flag to apply the snapshot freshness bound.
 jq -e '.claude.limitsLive == true and .codex.limitsLive == true and .grok.limitsLive == false' "$out" >/dev/null \
   || fail "limitsLive must be true for the re-probed records and false for the Grok snapshot"
 ok "limits are marked live (Claude, Codex) vs snapshot (Grok)"

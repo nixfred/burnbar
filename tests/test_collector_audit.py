@@ -1238,6 +1238,25 @@ class InsightsTests(unittest.TestCase):
         self.assertEqual(split["hex"]["total"], 412)
         self.assertEqual(split["offloadShare"], 1)
 
+    def test_missing_agy_tier_requires_one_account_and_two_exact_resets(self):
+        ns = load_funcs(["quota_record", "merge_quota", "parse_iso_ms"], extra={"now_ms": NOW_MS})
+        key = os.urandom(32)
+        short = dict(self.row, label="Session (5-hour)", resetsAt=iso(NOW_MS+HOUR))
+        def match(ours="", theirs="Ultra", email="demo@example.invalid", session=short):
+            agent = dict(accountLabel="demo@example.invalid", planTier=ours, limitsMeasuredAt=NOW_MS-MIN,
+                         limits=[dict(self.row), dict(short)] if session else [dict(self.row)])
+            other = dict(agent, planTier=theirs, accountLabel=email, limitsMeasuredAt=NOW_MS,
+                         limits=[session, self.row] if session else [self.row])
+            local = ns["quota_record"]("agy", agent, key)
+            remote = ns["quota_record"]("agy", other, key)
+            return ns["merge_quota"](agent, local, remote)
+        self.assertTrue(match())
+        self.assertTrue(match("Ultra", ""))
+        self.assertFalse(match("Basic", "Ultra"))
+        self.assertFalse(match(session=None))
+        self.assertFalse(match(email="other@example.invalid"))
+        self.assertFalse(match(session=dict(short, resetsAt=iso(NOW_MS+HOUR+1))))
+
     def test_peer_is_atomic_newer_identified_and_never_reexported(self):
         ns = load_funcs(["quota_record", "merge_quota", "synchronize", "parse_iso_ms", "write_atomic"],
                         extra={"now_ms": NOW_MS, "READERS": ["codex"], "OUT_DIR": self.out})

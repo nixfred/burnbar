@@ -154,6 +154,7 @@ usage: burnbar-collect [--window MIN] [--buckets N] [--no-local] [--independent]
   --meter-host HOST  ssh alias of the Ollama box, or localhost (default localhost)
   --meter-unit UNIT  systemd unit whose journal carries one line per request
                      (default ollama-meter)
+  --independent      isolate providers and enable configured private sync
   --print            also print the payload to stdout after writing it
   -h, --help         show this and exit without collecting
 
@@ -2044,7 +2045,10 @@ def indexed_history(db, payload):
             stamp["tail"] = fh.read(128).hex()
         db.execute("DELETE FROM cursor")
         db.execute("INSERT INTO cursor VALUES (?)", (json.dumps(stamp),))
-    payload["historyRead"] = "rebuild" if rebuild else "append" if tail else "cached"
+    # Standalone output stays deterministic across equivalent cold and
+    # warm runs. Only the service needs index diagnostics.
+    if INDEPENDENT:
+        payload["historyRead"] = "rebuild" if rebuild else "append" if tail else "cached"
     payload["comparisons"] = comparisons(db, today)
     PACE["partial"] = not rebuild
     return samples
@@ -3392,12 +3396,26 @@ def quota_record(name, agent, secret):
         rows[key] = [reset, pct]
     if not rows:
         return None
-    return {"id": digest(identity), "at": agent.get("limitsMeasuredAt") or 0, "rows": rows}
+    record = {"id": digest(identity), "at": agent.get("limitsMeasuredAt") or 0, "rows": rows}
+    # Some Antigravity probes omit tierLabel. Only provide a second match
+    # when two independently dated windows identify this specific account.
+    if name == "agy" and set(rows) == {digest([name, "Session (5-hour)"]), digest([name, "Weekly (7-day)"])}:
+        if len({value[0] for value in rows.values()}) == 2:
+            record["pair"] = digest([name, email, identity[2], sorted((k, v[0]) for k, v in rows.items())])
+            record["knownTier"] = bool(agent.get("planTier"))
+    return record
 
 
 def merge_quota(agent, local, remote):
-    if not isinstance(remote, dict) or local["id"] != remote.get("id") or not local["at"]:
+    if not isinstance(remote, dict) or not local["at"]:
         return False
+    strict = bool(local.get("pair")) and local.get("knownTier") is False
+    if local["id"] != remote.get("id"):
+        if (not local.get("pair") or local["pair"] != remote.get("pair")
+                or type(remote.get("knownTier")) is not bool
+                or local["knownTier"] == remote["knownTier"]):
+            return False
+        strict = True
     at, rows = remote.get("at"), remote.get("rows")
     if (type(at) is not int or not 0 <= now_ms - at <= 900000 or at <= local["at"]
             or not isinstance(rows, dict) or rows.keys() != local["rows"].keys()):
@@ -3406,7 +3424,7 @@ def merge_quota(agent, local, remote):
     for key, (reset, pct) in local["rows"].items():
         pair = rows[key]
         if (not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
-                or pair[0] <= now_ms or abs(pair[0] - reset) > 60000
+                or pair[0] <= now_ms or abs(pair[0] - reset) > (0 if strict else 60000)
                 or type(pair[1]) not in (int, float) or not 0 <= pair[1] <= 1):
             return False
         values.append(pair[1])

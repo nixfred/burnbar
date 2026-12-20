@@ -1,8 +1,8 @@
 # Burn Bar 3.2
 
-[![Version](https://img.shields.io/badge/version-3.2.1-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.2.2-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Omarchy-Shell%20Plugin-ff7a18?style=flat-square&labelColor=0b111d)](manifest.json)
-[![Tests](https://img.shields.io/badge/tests-463%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
+[![Tests](https://img.shields.io/badge/tests-464%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
 [![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square&labelColor=0b111d)](LICENSE)
 
 Burn Bar puts AI subscription usage, token activity and local compute in the
@@ -10,7 +10,7 @@ Omarchy bar. Open it to see how much quota you have left, when it resets
 and how much you can use each day. It tracks Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs
 and shared Ollama servers.
 
-![Five sample plans showing local reset times, daily targets and what to do when a quota runs low](docs/img/budget-311.png)
+![Burn Bar v3.2.2 showing five sample plans, reset times and daily targets](docs/img/budget-322.png)
 
 ## What's new in 3.2
 
@@ -714,7 +714,7 @@ shrink loop or crowds right-edge icons.
 ./tests/test.sh
 ```
 
-The test suite covers 327 Python tests and 136 Node tests, plus an end-to-end
+The test suite covers 327 Python tests and 137 Node tests, plus an end-to-end
 synthetic fixture under a pinned clock. The layout tests exercise all 720
 subscription orders and 256 combinations of visibility, gauges and local compute.
 
@@ -740,8 +740,9 @@ subscription orders and 256 combinations of visibility, gauges and local compute
 
 ## Changes
 
-See [CHANGELOG.md](CHANGELOG.md). The running version (`3.2.1`) is printed at
-the foot of the cockpit and in SETUP, read live from [manifest.json](manifest.json).
+Hover over the strip or flames, or open the panel to see **Burn Bar v3.2.2**
+beside the token total. Setup shows the same installed version.
+See the [changelog](CHANGELOG.md) for release notes.
 
 ## Credits
 

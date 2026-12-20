@@ -592,6 +592,34 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
   assert.equal(count, 720);
 });
 
+test('the panel and both bar tooltips share the installed version and registry fallback', () => {
+  const panelQml = fs.readFileSync('BurnPanel.qml', 'utf8');
+  const installed = JSON.parse(fs.readFileSync('manifest.json', 'utf8')).version;
+  const binding = name => panelQml.match(new RegExp('readonly property string ' + name + ': (.+)'))[1];
+  const context = { manifestFromDisk: {version: installed}, pluginManifest: {version: '1.2.3'} };
+  const title = () => {
+    context.pluginVersion = vm.runInNewContext(binding('pluginVersion'), context);
+    return vm.runInNewContext(binding('pluginTitle'), context);
+  };
+  assert.match(panelQml, /PanelHero\s*\{\s*Layout\.fillWidth: true\s*title: panel\.pluginTitle/);
+  assert.equal(title(), 'Burn Bar v' + installed);
+  const hover = (zone, detail) => vm.runInNewContext('(() => ' + extractPropBlock('hoverText') + ')()', {
+    panel: {pluginTitle: title(), pluginVersion: context.pluginVersion},
+    hoverZone: zone, zoneNone: -1, zoneTooltip: () => detail,
+  });
+  for (const zone of [0, 7]) {
+    assert.equal(hover(zone, 'Quota\nDetails'), 'Burn Bar v' + installed + '\nQuota\nDetails');
+    assert.equal(hover(zone, 'Burn Bar: collecting…'), 'Burn Bar v' + installed + '\ncollecting…');
+  }
+  assert.equal(hover(-1, 'hidden'), '');
+  assert.equal(hover(3, ''), '');
+  context.manifestFromDisk = {};
+  assert.equal(title(), 'Burn Bar v1.2.3');
+  context.pluginManifest = {};
+  assert.equal(title(), 'Burn Bar');
+  assert.equal(hover(7, 'Quota'), 'Quota');
+});
+
 // ── BAR-9: zoneAgy asOfText & flamesTooltip explanations ────────────────────
 
 test('BAR-9: tooltips distinguish stale, expired, missing reset and snapshot readings', () => {

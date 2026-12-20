@@ -81,15 +81,8 @@ Panel {
   readonly property color faint: Util.alpha(foreground, 0.10)
   readonly property string fontFamily: widget.bar ? widget.bar.fontFamily : Style.font.family
 
-  // Identity for the About line. The manifest is the single source of truth
-  // for all three, so bumping a version or moving the repo is one edit there.
-  // Constants are a fallback for when the registry is not reachable.
-  // The registry is the nice path, but a widget hosted by a REPLACEMENT bar
-  // gets a service-less facade with no pluginRegistry hanging off it, and the
-  // version then vanished from the About line with nothing to say why; the
-  // repo and site only survived because they have literal fallbacks. The
-  // manifest sits next to this file and is always readable, so read that and
-  // treat the registry as a bonus rather than a requirement.
+  // Replacement bars may omit the registry. Read the installed manifest
+  // beside the QML so the title, tooltip and Setup share one version.
   property var manifestFromDisk: ({})
   readonly property var pluginManifest: {
     var reg = widget && widget.bar && widget.bar.shell ? widget.bar.shell.pluginRegistry : null
@@ -109,8 +102,8 @@ Panel {
     }
     onLoadFailed: panel.manifestFromDisk = ({})
   }
-  readonly property string pluginVersion: pluginManifest && pluginManifest.version
-    ? String(pluginManifest.version) : ""
+  readonly property string pluginVersion: String(manifestFromDisk.version || pluginManifest.version || "")
+  readonly property string pluginTitle: pluginVersion ? "Burn Bar v" + pluginVersion : "Burn Bar"
   readonly property string repoUrl: pluginManifest && pluginManifest.repository
     ? String(pluginManifest.repository) : "https://github.com/nixfred/burnbar"
   readonly property string homeUrl: pluginManifest && pluginManifest.homepage
@@ -3124,7 +3117,7 @@ Panel {
         // ── hero ─────────────────────────────────────────────────────────────
         PanelHero {
           Layout.fillWidth: true
-          title: "Burn Bar"
+          title: panel.pluginTitle
           // "burned", not "billed": this figure deliberately leaves cache
           // reads out, and those are billed too, at a lower rate.
           meta: "frontier tokens burned · last " + panel.widget.windowLabel(panel.windowMinutes) + "  ·  "
@@ -3159,14 +3152,16 @@ Panel {
                 + (panel.showGrok ? panel.rateHour("grok") : 0)
                 + (panel.showKimi ? panel.rateHour("kimi") : 0)
                 + (panel.showZcode ? panel.rateHour("zcode") : 0)
-                + (panel.showAgy ? panel.rateHour("agy") : 0)) + "/min last hour  ·  "
-              + "active " + panel.agoText(Math.max(
+                + (panel.showAgy ? panel.rateHour("agy") : 0)) + "/min last hour"
+              // Narrow headers need the space for the full title. Each card
+              // already shows its own last activity.
+              + (width < Style.space(1020) ? "" : "  ·  active " + panel.agoText(Math.max(
                 panel.showClaude ? panel.svc.claudeLastAt : 0,
                 panel.showCodex ? panel.svc.codexLastAt : 0,
                 panel.showGrok ? panel.svc.grokLastAt : 0,
                 panel.showKimi ? panel.svc.kimiLastAt : 0,
                 panel.showZcode ? panel.svc.zcodeLastAt : 0,
-                panel.showAgy ? panel.svc.agyLastAt : 0))
+                panel.showAgy ? panel.svc.agyLastAt : 0)))
             : ""
           foreground: panel.foreground
           fontFamily: panel.fontFamily
@@ -3711,20 +3706,16 @@ Panel {
           Caption {
             text: "collected " + panel.agoText(panel.svc ? panel.svc.generatedAt : 0)
               + "  ·  R refresh  ·  Esc close"
-              + (panel.density > 0 && panel.pluginVersion !== "" ? "  ·  Burn Bar v" + panel.pluginVersion : "")
           }
         }
 
-        // About: version, source, site. Out of the way at the foot of the
-        // panel, but always there; you should never have to open a file to
-        // learn which Burn Bar you are looking at.
+        // Keep the project links on roomy screens. The title always shows the version.
         RowLayout {
-          // On a short screen this row folds into the one above it.
           visible: panel.density === 0
           Layout.fillWidth: true
           spacing: Style.space(6)
           Caption {
-            text: "Burn Bar" + (panel.pluginVersion !== "" ? "  v" + panel.pluginVersion : "")
+            text: panel.pluginTitle
           }
           Caption { text: "·"; visible: panel.repoUrl !== "" }
           Link {

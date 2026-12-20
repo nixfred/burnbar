@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.2.2 (2026-12-19)
+
+- The installed version appears beside the Burn Bar title and at the top of
+  the tooltip when you hover over the strip or flames.
+
 ## 3.2.1 (2026-12-19)
 
 - Antigravity sync can match an account with a missing tier label when the

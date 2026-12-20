@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "nixfred.burnbar",
   "name": "Burn Bar",
-  "version": "3.2.1",
+  "version": "3.2.2",
   "author": "nixfred",
   "license": "MIT",
   "description": "Flight-deck thermal heat map and zero-scroll budget cockpit for the AIs this machine actually uses (Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs, and shared Ollama boxes), with live budget pacing, quota gauges, pace flames, and offload telemetry.",

@@ -632,7 +632,12 @@ BarWidget {
   // change under the pointer. showTooltip re-checks tooltipHovered on this
   // widget, so a stale request from a pointer that has already left resolves
   // to nothing.
-  readonly property string hoverText: hoverZone === zoneNone ? "" : zoneTooltip(hoverZone)
+  readonly property string hoverText: {
+    if (hoverZone === zoneNone) return ""
+    var detail = zoneTooltip(hoverZone)
+    if (!detail || !panel.pluginVersion) return detail
+    return panel.pluginTitle + "\n" + detail.replace(/^Burn Bar: /, "")
+  }
   onHoverTextChanged: if (hoverZone !== zoneNone && bar) bar.showTooltip(root, hoverText)
 
   // One block per subscription: its state in words, then the two numbers the

@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.3.0 (2026-12-19)
+
+### Other machines (`sources`, PR #10 by @ianswope)
+- **New `sources` setting:** ssh aliases of other machines whose transcripts
+  count toward the same strip. For the common setup where the bar runs on a
+  laptop and the agents run on a server reached over ssh, the plan gauges
+  already saw that work, but the strip, totals, turns and sessions did not.
+- **`burnbar-collect --emit`:** the other end. Piped to `python3 -` over ssh,
+  so nothing is installed on the source. Scans that machine with the same
+  extractors and its own cache, prints per-turn counts only (hashed session
+  keys, no paths, no text) and exits before any limits or network code.
+- Claude and Zcode turns from every machine share one id dedupe, so a turn
+  seen twice counts once. Kimi turns on a source stay in Kimi's lane. A lane a
+  source uses shows on this machine.
+- Asked at most every 30 s (2 min after a failure), all hosts in parallel with
+  one 15 s timeout. Answers are cached in `sources.json`, so a host that drops
+  off keeps its fetched turns until they age out. The cockpit footer names the
+  hosts that answered, or the first error.
+- `tests/test_sources.py`: 14 tests through a stand-in `ssh`, covering the
+  stdin path, path hashing, dedupe across machines, Kimi routing, throttling,
+  a host that stalls after connecting,
+  stale answers, malformed answers, hostile host names and self-sourcing.
+
 ## 3.2.2 (2026-12-19)
 
 - The installed version appears beside the Burn Bar title and at the top of

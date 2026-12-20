@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "nixfred.burnbar",
   "name": "Burn Bar",
-  "version": "3.2.2",
+  "version": "3.3.0",
   "author": "nixfred",
   "license": "MIT",
   "description": "Flight-deck thermal heat map and zero-scroll budget cockpit for the AIs this machine actually uses (Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs, and shared Ollama boxes), with live budget pacing, quota gauges, pace flames, and offload telemetry.",
@@ -63,6 +63,7 @@
       "localHost": "localhost",
       "meterUnit": "ollama-meter",
       "hexUrl": "",
+      "sources": "",
       "themeColors": true,
       "emberFlicker": true,
       "sparks": true
@@ -263,6 +264,13 @@
         "type": "string",
         "label": "Shared Ollama box URL (hex)",
         "description": "A shared Ollama box this machine only calls over HTTP, such as http://hex:11434. Its tokens are counted from the request log the calling wrapper writes and always count toward the offload share; this URL lets Burn Bar query /api/ps, /api/tags, /api/version, and /_meter/usage when available. Leave empty to never touch the network for it.",
+        "defaultValue": ""
+      },
+      {
+        "key": "sources",
+        "type": "string",
+        "label": "Other machines (ssh aliases)",
+        "description": "Count the agent transcripts on other machines you use with the same accounts, such as a server you run Claude Code on over ssh. Space- or comma-separated ssh aliases, up to 8; each needs key-based ssh and python3, nothing installed. Burn Bar asks each one every 30 seconds for token counts only (no prompt or reply text, no paths). Leave empty to read only this machine.",
         "defaultValue": ""
       },
       {

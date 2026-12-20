@@ -3699,12 +3699,15 @@ Panel {
           Caption {
             Layout.fillWidth: true
             text: panel.svc && panel.svc.lastError !== "" ? panel.svc.lastError
+              : panel.svc && panel.svc.sourcesError !== "" ? "other machine: " + panel.plainText(panel.svc.sourcesError, 120)
               : "Targets use the full quota  ·  Local times  ·  Breaks are optional"
                 + (panel.glowMode !== "off" && width >= Style.space(640) ? "    ·    Glow = " + panel.glowLabel() : "")
-            color: panel.svc && panel.svc.lastError !== "" ? Commons.Color.urgent : panel.dim
+            color: panel.svc && (panel.svc.lastError !== "" || panel.svc.sourcesError !== "") ? Commons.Color.urgent : panel.dim
           }
           Caption {
             text: "collected " + panel.agoText(panel.svc ? panel.svc.generatedAt : 0)
+              + (panel.svc && panel.svc.sourcesOk && panel.svc.sourcesOk.length > 0
+                ? " · with " + panel.plainText(panel.svc.sourcesOk.join(", "), 60) : "")
               + "  ·  R refresh  ·  Esc close"
           }
         }

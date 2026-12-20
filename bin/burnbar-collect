@@ -146,7 +146,9 @@ def str_arg(flag, fallback, limit=64):
 USAGE = """burnbar-collect: bucket Claude, Codex, Grok, Kimi, Zcode and Antigravity token burn into a rolling window.
 
 usage: burnbar-collect [--window MIN] [--buckets N] [--no-local] [--independent]
-                       [--meter-host HOST] [--meter-unit UNIT] [--hex-url URL] [--print]
+                       [--meter-host HOST] [--meter-unit UNIT] [--hex-url URL]
+                       [--source HOST]... [--print]
+       burnbar-collect --emit [--window MIN] [--buckets N]
 
   --window MIN       minutes the strip reaches back (30..1440, default 300)
   --buckets N        cells per cloud agent (6..240, default 12)
@@ -155,6 +157,12 @@ usage: burnbar-collect [--window MIN] [--buckets N] [--no-local] [--independent]
   --meter-unit UNIT  systemd unit whose journal carries one line per request
                      (default ollama-meter)
   --independent      isolate providers and enable configured private sync
+  --source HOST      also count the transcripts on HOST, an ssh alias (repeatable,
+                     up to 8). Same accounts used from several machines then
+                     burn into one strip. See "Other machines" in the README.
+  --emit             the other end of --source: scan this machine's transcripts
+                     and print only their token counts as JSON on stdout. Reads
+                     no limits, probes nothing, writes no history.json.
   --print            also print the payload to stdout after writing it
   -h, --help         show this and exit without collecting
 
@@ -163,7 +171,7 @@ clamp to the bounds above; an unrecognised flag is ignored rather than fatal,
 because a collector that exits leaves the widget with an empty strip.
 
 environment: BURNBAR_LOCAL_HOST, BURNBAR_METER_UNIT, BURNBAR_NO_LOCAL=1,
-             BURNBAR_LOCAL_LEDGER, BURNBAR_HEX_URL, GROK_HOME, AGY_DIR,
+             BURNBAR_LOCAL_LEDGER, BURNBAR_HEX_URL, BURNBAR_SOURCES, GROK_HOME, AGY_DIR,
              BURNBAR_NOW_MS (tests pin the clock)
 """
 
@@ -188,6 +196,47 @@ if not HEX_URL.lower().startswith(("http://", "https://")):
 # Service passes --no-local when no compute GPU was found, so a GPU-less
 # laptop never ssh's to a host named nano that does not exist.
 NO_LOCAL = "--no-local" in sys.argv or os.environ.get("BURNBAR_NO_LOCAL") == "1"
+
+# --emit is what a --source host runs: it arrives as `python3 -` over ssh with
+# this file on stdin, so the other machine needs nothing installed. It keeps
+# its own state dir, so a box that also runs Burn Bar in its own bar never
+# shares a lock or a scan cache with the copy that answers for it.
+EMIT = "--emit" in sys.argv
+if EMIT:
+    OUT_DIR = STATE / "burnbar-source"
+    CACHE_FILE = OUT_DIR / "scan-cache.json"
+    LOCK_FILE = OUT_DIR / "collect.lock"
+
+MAX_SOURCES = 8
+
+
+def valid_source(value):
+    """An ssh alias as the user typed it, or None. One printable word that
+    cannot be read as an option; the same rule the Ollama host follows."""
+    text = str(value or "").strip()
+    if (not text or len(text) > 128 or text.startswith("-")
+            or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in text)):
+        return None
+    return text
+
+
+def source_args():
+    raw = []
+    argv = sys.argv
+    for i, word in enumerate(argv[:-1]):
+        if word == "--source":
+            raw.append(argv[i + 1])
+    if not raw:
+        raw = re.split(r"[\s,]+", os.environ.get("BURNBAR_SOURCES") or "")
+    hosts = []
+    for word in raw:
+        host = valid_source(word)
+        if host and host not in hosts:
+            hosts.append(host)
+    return hosts[:MAX_SOURCES]
+
+
+SOURCES = [] if EMIT else source_args()
 
 # Tests pin the clock so two runs can be compared byte for byte across a bucket
 # boundary; nothing else sets it.
@@ -306,7 +355,7 @@ def load_cache():
     return files if isinstance(files, dict) else {}
 
 
-INDEPENDENT = '--independent' in sys.argv
+INDEPENDENT = '--independent' in sys.argv and not EMIT
 cache = {} if INDEPENDENT else load_cache()
 next_cache = {}
 
@@ -741,6 +790,204 @@ class Agent:
         }
 
 
+# ── other machines (--source) ───────────────────────────────────────────────
+# The same subscriptions are often driven from more than one box: a laptop in
+# the bar, a server the agents actually run on over ssh. Plan limits already
+# see all of it (they come from the provider), but transcripts only exist
+# where the agent ran, so without this the strip shows one machine's share.
+#
+# Each source runs this file with --emit and answers with token counts only:
+# timestamp, tokens, message id, model, split. No prompt text, no reply text,
+# and no paths: a session is named by a hash of its path, never the path.
+# Fetched at most every SOURCE_REFRESH_MS, because the widget runs the
+# collector every few seconds; between fetches the last answer is reused. Its
+# points carry absolute timestamps, so an old answer is still right about
+# everything it says and only misses what happened since.
+SOURCE_LANES = ("claude", "codex", "grok", "zcode", "agy")
+SOURCES_FILE = OUT_DIR / "sources.json"
+SOURCE_REFRESH_MS = 30_000
+SOURCE_RETRY_MS = 120_000           # a host that did not answer is asked again after this
+SOURCE_TIMEOUT_S = 15
+SOURCE_MAX_BYTES = 8 * 1024 * 1024
+SOURCE_MAX_POINTS = 100_000         # per lane per host; a day of heavy use is a few thousand
+EMIT_VERSION = 1
+EMITTED = {lane: [] for lane in SOURCE_LANES}
+
+
+def emit_note(lane, pt, f):
+    if EMIT:
+        EMITTED[lane].append((pt, f))
+
+
+def clean_source_point(pt):
+    """A point from another machine, rebuilt from checked parts, or None.
+    Same shape the local extractors produce: [ts, tokens, id, model, split]."""
+    if not valid_point(pt) or pt[1] > MAX_TOKENS:
+        return None
+    out = [pt[0], pt[1]]
+    if len(pt) > 2:
+        out.append(pt[2][:200] if isinstance(pt[2], str) else "")
+    if len(pt) > 3:
+        out.append(pt[3][:64] if isinstance(pt[3], str) else "unknown")
+    if len(pt) > 4:
+        split = pt[4]
+        if (isinstance(split, list) and len(split) == 4
+                and all(count(x) is not None and x is not None for x in split)):
+            out.append([int(x) for x in split])
+    return out
+
+
+def clean_source_answer(raw):
+    """{"lanes": {lane: [[fileKey, point], ...]}, "presence": {lane: bool}}
+    with everything that is not exactly that dropped."""
+    if not isinstance(raw, dict) or raw.get("v") != EMIT_VERSION:
+        return None
+    lanes_in = raw.get("lanes") if isinstance(raw.get("lanes"), dict) else {}
+    presence_in = raw.get("presence") if isinstance(raw.get("presence"), dict) else {}
+    lanes, presence = {}, {}
+    for lane in SOURCE_LANES:
+        rows = lanes_in.get(lane)
+        kept = []
+        for row in rows if isinstance(rows, list) else []:
+            if len(kept) >= SOURCE_MAX_POINTS:
+                break
+            if not (isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)):
+                continue
+            pt = clean_source_point(row[1])
+            if pt is not None:
+                kept.append([row[0][:32], pt])
+        lanes[lane] = kept
+        presence[lane] = presence_in.get(lane) is True
+    # Versioned like the wire, because sources.json stores this and reads it back.
+    return {"v": EMIT_VERSION, "lanes": lanes, "presence": presence}
+
+
+def load_sources_state():
+    try:
+        raw = json.loads(SOURCES_FILE.read_text(errors="replace"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def source_command(host):
+    """ssh, never prompting (BatchMode), the alias after '--' so it cannot read
+    as an option, and the remote words quoted because ssh hands them to a
+    shell. The collector itself goes over stdin."""
+    remote = " ".join(shlex.quote(w) for w in
+                      ["python3", "-", "--emit", "--window", str(WINDOW_MIN), "--buckets", str(BUCKETS)])
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "LogLevel=ERROR",
+            "--", host, remote]
+
+
+def fetch_sources(hosts, held):
+    """Ask every host that is due, all at once, so two slow hosts cost one
+    timeout and not two. Returns the new state for every configured host."""
+    state = {}
+    due = {}
+    for host in hosts:
+        prev = held.get(host) if isinstance(held.get(host), dict) else {}
+        entry = {"askedAt": prev.get("askedAt") if isinstance(prev.get("askedAt"), int) else 0,
+                 "okAt": prev.get("okAt") if isinstance(prev.get("okAt"), int) else 0,
+                 "error": str(prev.get("error") or "")[:160],
+                 "answer": clean_source_answer(prev.get("answer"))}
+        if entry["answer"] is None or now_ms - entry["okAt"] > PRUNE_MS:
+            entry["answer"] = None
+        wait = SOURCE_RETRY_MS if entry["error"] else SOURCE_REFRESH_MS
+        state[host] = entry
+        if is_local_source(host):
+            entry["error"] = "this machine; its transcripts are already counted"
+            entry["answer"] = None
+        elif now_ms - entry["askedAt"] >= wait or entry["askedAt"] > now_ms:
+            due[host] = entry
+    if not due:
+        return state
+    try:
+        script = Path(__file__).read_bytes()
+    except OSError as e:
+        for entry in due.values():
+            entry["askedAt"], entry["error"] = now_ms, ("cannot read the collector: %s" % e)[:160]
+        return state
+    running = {}
+    for host, entry in due.items():
+        entry["askedAt"] = now_ms
+        try:
+            proc = subprocess.Popen(source_command(host), stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError as e:
+            entry["error"] = ("ssh not found" if isinstance(e, FileNotFoundError)
+                              else "ssh %s: %s" % (host, e))[:160]
+            continue
+        running[host] = proc
+    # The script goes in through communicate(), never a bare write: it is
+    # larger than a pipe buffer, and a host that accepts the connection and
+    # then stalls would block a plain write with no timeout at all. Every ssh
+    # is already connecting while the first one is fed, so the hosts still
+    # overlap and share one deadline.
+    deadline = time.monotonic() + SOURCE_TIMEOUT_S
+    for host, proc in running.items():
+        entry = state[host]
+        try:
+            out, err = proc.communicate(input=script, timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            entry["error"] = "ssh %s timed out" % host
+            continue
+        except (OSError, ValueError) as e:
+            entry["error"] = ("ssh %s: %s" % (host, e))[:160]
+            continue
+        if proc.returncode != 0:
+            lines = err.decode("utf-8", "replace").strip().splitlines()
+            entry["error"] = ("%s: %s" % (host, lines[-1] if lines else "exited %d" % proc.returncode))[:160]
+            continue
+        if len(out) > SOURCE_MAX_BYTES:
+            entry["error"] = "%s answered more than %d bytes" % (host, SOURCE_MAX_BYTES)
+            continue
+        try:
+            answer = clean_source_answer(json.loads(out.decode("utf-8", "replace")))
+        except ValueError:
+            answer = None
+        if answer is None:
+            # Usually the other box runs a Burn Bar that predates --emit and
+            # printed nothing, or an old python3; never a partial answer.
+            entry["error"] = "%s gave no usable answer (python3 there?)" % host
+            continue
+        entry.update(answer=answer, okAt=now_ms, error="")
+    return state
+
+
+def is_local_source(host):
+    """A source that is this machine would count every transcript twice."""
+    name = host.split("@")[-1].rstrip(".").lower()
+    if name in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return name in (socket.gethostname().strip().rstrip(".").lower(),
+                        socket.gethostname().split(".")[0].lower())
+    except OSError:
+        return False
+
+
+sources_state = fetch_sources(SOURCES, load_sources_state()) if SOURCES else {}
+
+
+def source_points(lane):
+    """(point, session key) for every point the other machines sent for this
+    lane. The key is namespaced by host so two machines never share one."""
+    for host, entry in sources_state.items():
+        answer = entry.get("answer")
+        if not answer:
+            continue
+        for fkey, pt in answer["lanes"].get(lane, []):
+            yield pt, "%s:%s" % (host, fkey)
+
+
+def source_present(lane):
+    return any(entry.get("answer") and entry["answer"]["presence"].get(lane)
+               for entry in sources_state.values())
+
+
 claude = Agent("claude")
 codex = Agent("codex")
 # Kimi Code speaks the Anthropic API, so running it through Claude Code writes
@@ -773,6 +1020,20 @@ def scan_claude():
             held = best.get(mid)
             if held is None or pt[1] > held[0][1] or (pt[1] == held[0][1] and pt[0] > held[0][0]):
                 best[mid] = (pt, f)
+    if EMIT:
+        for pt, f in list(best.values()) + anonymous:
+            emit_note("claude", pt, f)
+    # Another machine's turns join the same dedupe: a message id is the API's, so
+    # one turn seen from two machines (a synced or shared transcript dir) counts
+    # once, at its largest revision, exactly as it would from one.
+    for pt, f in source_points("claude"):
+        mid = pt[2] if len(pt) > 2 else ""
+        if not mid:
+            anonymous.append((pt, f))
+            continue
+        held = best.get(mid)
+        if held is None or pt[1] > held[0][1] or (pt[1] == held[0][1] and pt[0] > held[0][0]):
+            best[mid] = (pt, f)
     touched = set()
     kimi_touched = set()
     # Presence for Kimi cannot be "a transcript directory exists" the way it is for
@@ -797,14 +1058,16 @@ def scan_codex():
     touched = set()
     for f in walk(CODEX_ROOT, lambda n: n.startswith("rollout-") and n.endswith(".jsonl")):
         for pt in scan(f, codex_extract):
+            emit_note("codex", pt, f)
             try:
                 if codex.add(pt):
                     touched.add(f)
             except Exception:
                 continue
+    for pt, f in source_points("codex"):
+        if codex.add(pt):
+            touched.add(f)
     codex.files = len(touched)
-
-
 
 
 # ── Grok (Grok Bot / Build sessions under ~/.grok) ───────────────────────────
@@ -929,14 +1192,16 @@ def scan_grok_sessions():
     touched = set()
     for f in walk(GROK_ROOT, lambda n: n == "updates.jsonl"):
         for pt in scan_grok(f):
+            emit_note("grok", pt, f)
             try:
                 if grok.add(pt):
                     touched.add(f)
             except Exception:
                 continue
+    for pt, f in source_points("grok"):
+        if grok.add(pt):
+            touched.add(f)
     grok.files = len(touched)
-
-
 
 
 # ── Zcode (Z.ai's coding agent, ~/.zcode/cli/rollout) ────────────────────────
@@ -956,6 +1221,7 @@ def zcode_keep(pt, f):
     if not usable_zcode_id(rid) or rid in zcode_ids:
         return
     zcode_ids.add(rid)
+    emit_note("zcode", pt, f)
     if zcode.add(pt):
         touched.add(f)
 
@@ -1028,9 +1294,11 @@ def scan_zcode():
                 except Exception:
                     continue
             next_cache[key] = dict(entry, points=pts)
+    # Request ids are Z.ai's, so the same dedupe that guards rotation guards a
+    # request seen from two machines.
+    for pt, f in source_points("zcode"):
+        zcode_keep(pt, f)
     zcode.files = len(touched)
-
-
 
 
 # ── Google Antigravity (~/.gemini/antigravity-cli/brain) ─────────────────────
@@ -1055,14 +1323,16 @@ def scan_agy():
             if held is None or pt[1] > held[1] or (pt[1] == held[1] and pt[0] > held[0]):
                 file_best[sid] = pt
         for pt in list(file_best.values()) + file_anon:
+            emit_note("agy", pt, f)
             try:
                 if agy.add(pt):
                     touched.add(f)
             except Exception:
                 continue
+    for pt, f in source_points("agy"):
+        if agy.add(pt):
+            touched.add(f)
     agy.files = len(touched)
-
-
 
 
 # Grok's billing snapshots are the one place it names the plan, so one read per
@@ -1338,6 +1608,42 @@ def agy_usage_present():
     return isinstance(raw, dict) and (raw.get("ready") is True or bool(raw.get("limits")))
 
 
+# ── --emit: answer for this machine and stop ─────────────────────────────────
+# Everything below this point is limits, Kimi's API, hex, Ollama and the
+# payload: none of it is this machine's to report when it is somebody's source.
+# Points before the asker's window floor are left out; the asker would drop
+# them anyway, and they are most of the bytes.
+if EMIT:
+    scan_claude()
+    scan_codex()
+    scan_grok_sessions()
+    scan_zcode()
+    scan_agy()
+    claude_present = agent_present(CLAUDE_ROOT, lambda n: n.endswith(".jsonl"))
+    codex_present = agent_present(CODEX_ROOT, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"))
+    grok_present = (agent_present(GROK_ROOT, lambda n: n == "updates.jsonl")
+                    or GROK_LOG.is_file() or bool(grok_app_usage()))
+    zcode_present = (agent_present(ZCODE_ROOT, lambda n: n.startswith("model-io-") and n.endswith(".jsonl"))
+                     or bool(zcode_ids))
+    agy_present = agent_present(AGY_ROOT, lambda n: n == "transcript.jsonl") or agy.total > 0 or agy_usage_present()
+
+    def wire_key(f):
+        return hashlib.sha256(str(f).encode("utf-8", "replace")).hexdigest()[:16]
+
+    lanes_out = {lane: [] for lane in SOURCE_LANES}
+    for lane in SOURCE_LANES:
+        for pt, f in EMITTED[lane]:
+            if pt[0] >= scan_floor:
+                lanes_out[lane].append([wire_key(f), pt])
+    answer = {"v": EMIT_VERSION, "generatedAt": now_ms, "lanes": lanes_out,
+              "presence": {"claude": claude_present, "codex": codex_present, "grok": grok_present,
+                           "zcode": zcode_present, "agy": agy_present}}
+    try:
+        write_atomic(CACHE_FILE, json.dumps({"v": CACHE_VERSION, "files": next_cache}, allow_nan=False))
+    except (OSError, ValueError):
+        pass  # costs the next ask one full read
+    sys.stdout.write(json.dumps(answer, allow_nan=False, separators=(",", ":")))
+    sys.exit(0)
 # ── local (Ollama) tokens, from the ollama-meter journal on the Ollama box ───
 # One line per request, written by nano/ollama-meter.py (journalctl -o short-unix):
 #   1788649667.804220 nano python3[9143]: meter ts=1788649667803 path=/api/generate \
@@ -3152,7 +3458,7 @@ def collect_claude():
     scan_claude()
     seen = agent_present(CLAUDE_ROOT, lambda n: n.endswith(".jsonl"))
     return {"claude": with_limits(claude.payload(), "claude"), "kimi": kimi.payload(),
-            "presence": {"claude": seen, "kimi": kimi_seen or kimi.total > 0}}
+            "presence": {"claude": seen or source_present("claude"), "kimi": kimi_seen or kimi.total > 0}}
 
 
 def collect_kimi():
@@ -3165,7 +3471,8 @@ def collect_kimi():
 def collect_codex():
     scan_codex()
     seen = agent_present(CODEX_ROOT, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"))
-    return {"codex": with_limits(codex.payload(), "codex"), "presence": {"codex": seen}}
+    return {"codex": with_limits(codex.payload(), "codex"),
+            "presence": {"codex": seen or source_present("codex")}}
 
 
 def collect_grok():
@@ -3173,20 +3480,22 @@ def collect_grok():
     seen = (agent_present(GROK_ROOT, lambda n: n == "updates.jsonl")
             or GROK_LOG.is_file() or bool(grok_app_usage()))
     return {"grok": dict(with_grok_limits(grok.payload()), limitsLive=False,
-                         lastWriteAt=GROK_NEWEST["ms"]), "presence": {"grok": seen}}
+                         lastWriteAt=GROK_NEWEST["ms"]),
+            "presence": {"grok": seen or source_present("grok")}}
 
 
 def collect_zcode():
     scan_zcode()
     seen = agent_present(ZCODE_ROOT, lambda n: n.startswith("model-io-") and n.endswith(".jsonl"))
     return {"zcode": dict(zcode.payload(), limitsLive=False),
-            "presence": {"zcode": seen or bool(zcode_ids)}}
+            "presence": {"zcode": seen or bool(zcode_ids) or source_present("zcode")}}
 
 
 def collect_agy():
     scan_agy()
     seen = agent_present(AGY_ROOT, lambda n: n == "transcript.jsonl") or agy.total > 0 or agy_usage_present()
-    return {"agy": with_agy_limits(agy.payload()), "presence": {"agy": seen}}
+    return {"agy": with_agy_limits(agy.payload()),
+            "presence": {"agy": seen or source_present("agy")}}
 
 
 def collect_local():
@@ -3331,6 +3640,12 @@ def assemble(results, previous):
     total = sum(data[k]["total"] for k in (*READERS, "local"))
     data["offloadShare"] = data["local"]["total"] / total if total else 0
     data["hex"]["share"] = data["hex"]["total"] / total if total else 0
+    # The other machines whose transcripts are in these numbers, and whether
+    # the last ask worked. okAt is when the counts were last current.
+    data["sources"] = [{"host": host, "ok": not entry["error"] and bool(entry["answer"]),
+                        "okAt": entry["okAt"], "askedAt": entry["askedAt"], "error": entry["error"],
+                        "turns": sum(len(v) for v in entry["answer"]["lanes"].values()) if entry["answer"] else 0}
+                       for host, entry in sources_state.items()]
     return data
 
 
@@ -3482,6 +3797,11 @@ except OSError as e:
     sys.exit("burnbar-collect: cannot write %s: %s" % (OUT_FILE, e.strerror or e))
 if not INDEPENDENT:
     save_scan_cache()
+if SOURCES:
+    try:
+        write_atomic(SOURCES_FILE, json.dumps(sources_state, allow_nan=False))
+    except (OSError, ValueError):
+        pass  # the next run asks every host again
 
 # The percentage samples the pace maths reads next run. Written after the
 # payload: a sample the widget never saw is worse than one written a tick late.

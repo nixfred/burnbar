@@ -221,6 +221,10 @@ Item {
   property bool hexBoxConfigured: false
   property bool hexBoxOnline: false
   property string hexBoxError: ""
+  // Other machines (--source) whose transcripts are in these numbers: the
+  // hosts that answered, and the first complaint from one that did not.
+  property var sourcesOk: []
+  property string sourcesError: ""
   property real hexBoxAt: 0
   property var hexBoxLoaded: []
   property real generatedAt: 0
@@ -372,6 +376,12 @@ Item {
   // A shared Ollama box reached over HTTP (hex). Empty = Burn Bar still counts
   // its tokens from the ledger but never touches the network for it.
   readonly property string hexUrl: String(setting("hexUrl", "") || "").trim().slice(0, 256)
+  // Other machines whose transcripts count toward the same strip: ssh aliases,
+  // separated by spaces or commas. The collector re-checks every one; this only
+  // shapes the argument list.
+  readonly property var sourceHosts: String(setting("sources", "") || "").split(/[\s,]+/)
+    .filter(function (h) { return h !== "" && h.charAt(0) !== "-" && h.length <= 128 }).slice(0, 8)
+  onSourceHostsChanged: if (settingsSynced) collect()
   onHexUrlChanged: if (settingsSynced) collect()
   // Normalize an HTTP(S) URL for identity comparison so pointing both ollamaUrl
   // and hexUrl at the same shared box merges them into the single HEX card
@@ -579,6 +589,8 @@ Item {
     collector.timedOut = false
     collectorKillTimer.stop()
     var hexArgs = root.hexUrl !== "" ? ["--hex-url", root.hexUrl] : []
+    var sourceArgs = []
+    for (var i = 0; i < root.sourceHosts.length; i++) sourceArgs.push("--source", root.sourceHosts[i])
     collector.command = (root.localEnabled && root.hasComputeGpu
       ? ["python3", root.collectorPath,
         "--window", String(root.windowMinutes),
@@ -588,7 +600,7 @@ Item {
       : ["python3", root.collectorPath,
         "--window", String(root.windowMinutes),
         "--buckets", String(root.bucketCount),
-        "--no-local"]).concat(hexArgs, ["--independent"])
+        "--no-local"]).concat(hexArgs, sourceArgs, ["--independent"])
     collector.running = true
     watchdog.restart()
   }
@@ -901,6 +913,16 @@ Item {
       root.hexBoxError = String(hb.error || "")
       root.hexBoxAt = num(hb.at)
       root.hexBoxLoaded = Array.isArray(hb.loaded) ? hb.loaded : []
+      var srcs = Array.isArray(parsed.sources) ? parsed.sources : []
+      var okHosts = [], srcErr = ""
+      for (var si = 0; si < srcs.length && si < 8; si++) {
+        var src = srcs[si] || {}
+        var host = String(src.host || "").slice(0, 64)
+        if (src.ok === true) okHosts.push(host)
+        else if (srcErr === "") srcErr = String(src.error || (host + " has not answered yet")).slice(0, 160)
+      }
+      root.sourcesOk = okHosts
+      root.sourcesError = srcErr
       var presence = parsed.presence && typeof parsed.presence === "object" ? parsed.presence : null
       if (presence) {
         root.claudePresent = presence.claude === true

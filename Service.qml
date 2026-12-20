@@ -486,7 +486,10 @@ Item {
   function limitExpired(limit) {
     void root.limitsTick
     var t = Date.parse(String((limit && limit.resetsAt) || ""))
-    return isFinite(t) && t <= Date.now()
+    if (isFinite(t)) return t <= Date.now()
+    // Cards can also read the collector's reset when the ISO field is absent.
+    var fallback = Number(limit && limit.pace && limit.pace.resetsMs)
+    return fallback > 0 && fallback <= Date.now()
   }
   // Age only condemns a figure Burn Bar itself keeps refreshing. A snapshot
   // (live === false) is never stale by age: Grok Bot logs its credits config

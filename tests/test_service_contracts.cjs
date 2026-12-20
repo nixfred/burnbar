@@ -727,6 +727,11 @@ test('SVC-7: agyQuotaPace uses agyWeekly >= 0 guard so weekly % never pairs with
     return { agyWeekly, agyQuota, agyWeeklyPace, agyQuotaPace };
   }
 
+  assert.equal(ctx.limitExpired({pace:{resetsMs:now - 1000}}), true);
+  assert.equal(ctx.limitExpired({resetsAt:future, pace:{resetsMs:now - 1000}}), false);
+  assert.equal(ctx.limitExpired({resetsAt:past, pace:{resetsMs:now + 10000}}), true);
+  assert.equal(ctx.limitExpired({pace:{resetsMs:0}}), false);
+
   for (const percent of [null, false, "", NaN, -1]) {
     const rows = [{ label: 'Weekly (7-day)', percent, resetsAt: future, pace: { ratio: 1.6 } }];
     assert.equal(ctx.limitPercent(rows, 'weekly', now, true), -1);

@@ -22,7 +22,7 @@ function extract(name) {
   }
   throw new Error('unbalanced braces in ' + name);
 }
-for (const f of ['paceLive', 'spanShort', 'clockSpan', 'spanWords', 'sessionHeat', 'sessionOutranks', 'sessionChipWords', 'sessionRowWords']) vm.runInContext(extract(f), ctx);
+for (const f of ['paceLive', 'resetTime', 'quotaShare', 'spanShort', 'clockSpan', 'spanWords', 'sessionHeat', 'sessionOutranks', 'sessionChipWords', 'sessionRowWords']) vm.runInContext(extract(f), ctx);
 
 const MIN = 60e3, HOUR = 3600e3, DAY = 24 * HOUR, WEEK = 7 * DAY, SESSION = 5 * HOUR;
 const NOW = 1_800_000_000_000;
@@ -90,12 +90,22 @@ test('a spent window has no run-out moment left to show', () => {
   // At 100% the collector still projects past the ceiling and writes a dry
   // moment a minute ahead; the card must not say "runs out" about a window
   // that already has.
-  for (const used of [1.0, 0.996]) {
+  for (const used of [1.0, 1.01]) {
     const h = ctx.sessionHeat(session(used, 0.60, { dryAt: NOW + MIN }), week(0.30, 0.50), NOW);
     assert.equal(h.reason, 'spent');
     assert.equal(h.dryAt, 0);
-    assert.equal(ctx.sessionChipWords(h, NOW).text, 'CLAUDE 5-HOUR  SPENT, BACK 2H');
+    assert.equal(ctx.sessionChipWords(h, NOW).text, 'CLAUDE 5-HOUR  RESETS IN 2H');
   }
+});
+
+test('less than one percent left warns without inventing a session lockout', () => {
+  const h = ctx.sessionHeat(session(0.996, 0.60), null, NOW);
+  assert.equal(h.reason, 'low');
+  assert.equal(h.spent, false);
+  assert.equal(ctx.sessionChipWords(h, NOW).text, 'CLAUDE 5-HOUR  ALMOST OUT');
+  const dry = ctx.sessionHeat(session(0.996, 0.60, {dryAt: NOW + MIN}), null, NOW);
+  assert.equal(dry.reason, 'dry');
+  assert.equal(dry.dryAt, NOW + MIN);
 });
 
 test('a spent week is the wall: the 5-hour window says nothing', () => {
@@ -138,6 +148,11 @@ test('chip wording names the 5-hour window in every form, never just CLAUDE', ()
   for (const h of cases) {
     for (const at of [NOW, NOW + 3 * HOUR]) {
       const w = ctx.sessionChipWords(h, at);
+      if (at >= h.resetsMs) {
+        assert.equal(w.text, '');
+        assert.equal(ctx.sessionRowWords(h, at, String).length, 0);
+        continue;
+      }
       assert.match(w.text, /^CLAUDE 5-HOUR  /, w.text);
       for (const form of [w.short, w.third, w.mult]) assert.match(form, /^5H\b/, form);
     }
@@ -146,28 +161,28 @@ test('chip wording names the 5-hour window in every form, never just CLAUDE', ()
 
 test('chip wording says what to do for each reason', () => {
   const dry = ctx.sessionChipWords(ctx.sessionHeat(session(0.50, 0.55, { dryAt: NOW + 40 * MIN }), week(0.30, 0.50), NOW), NOW);
-  assert.equal(dry.text, 'CLAUDE 5-HOUR  OUT IN 40M');
-  assert.equal(dry.short, '5H OUT 40M');
+  assert.equal(dry.text, 'CLAUDE 5-HOUR  OUT IN ~40M');
+  assert.equal(dry.short, '5H OUT ~40M');
   assert.equal(dry.third, '5H 50%');
   const spent = ctx.sessionChipWords(ctx.sessionHeat(session(1.0, 0.60), week(0.30, 0.50), NOW), NOW);
-  assert.equal(spent.text, 'CLAUDE 5-HOUR  SPENT, BACK 2H');
-  assert.equal(spent.third, '5H SPENT');
+  assert.equal(spent.text, 'CLAUDE 5-HOUR  RESETS IN 2H');
+  assert.equal(spent.third, '5H WAIT');
 });
 
 test('the chip counts down from the present, not from the moment it was measured', () => {
   // Measured at NOW while burning; the strip is drawn 25 minutes later.
   const h = ctx.sessionHeat(session(0.50, 0.55, { dryAt: NOW + 40 * MIN }), week(0.30, 0.50), NOW);
-  assert.equal(ctx.sessionChipWords(h, NOW + 25 * MIN).text, 'CLAUDE 5-HOUR  OUT IN 15M');
+  assert.equal(ctx.sessionChipWords(h, NOW + 25 * MIN).text, 'CLAUDE 5-HOUR  OUT IN ~15M');
   const spent = ctx.sessionHeat(session(1.0, 0.60), week(0.30, 0.50), NOW);
-  assert.equal(ctx.sessionChipWords(spent, NOW + 90 * MIN).text, 'CLAUDE 5-HOUR  SPENT, BACK 30M');
+  assert.equal(ctx.sessionChipWords(spent, NOW + 90 * MIN).text, 'CLAUDE 5-HOUR  RESETS IN 30M');
 });
 
 test('once the dry moment has passed the chip says so instead of sticking at 1M', () => {
   const h = ctx.sessionHeat(session(0.50, 0.55, { dryAt: NOW + 40 * MIN }), week(0.30, 0.50), NOW);
   const w = ctx.sessionChipWords(h, NOW + 41 * MIN);
-  assert.equal(w.text, 'CLAUDE 5-HOUR  RUNNING OUT');
-  assert.equal(w.short, '5H OUT NOW');
-  assert.equal(ctx.sessionChipWords(h, NOW + 40 * MIN).text, 'CLAUDE 5-HOUR  RUNNING OUT');
+  assert.equal(w.text, 'CLAUDE 5-HOUR  ALMOST OUT');
+  assert.equal(w.short, '5H LOW');
+  assert.equal(ctx.sessionChipWords(h, NOW + 40 * MIN).text, 'CLAUDE 5-HOUR  ALMOST OUT');
 });
 
 // The card's row: a stand-in clock that names the moment, so the forms can be
@@ -177,17 +192,19 @@ const clock = (ms) => 'T+' + Math.round((ms - NOW) / MIN) + 'm';
 test('the card row leads with the run-out time in every form, longest first', () => {
   const h = ctx.sessionHeat(session(0.50, 0.55, { dryAt: NOW + 40 * MIN }), week(0.30, 0.50), NOW);
   assert.deepEqual(Array.from(ctx.sessionRowWords(h, NOW, clock)), [
-    'out T+40m  ·  resets T+135m  ·  in 2:15:00',
-    'out T+40m  ·  resets in 2:15:00',
-    'out T+40m  ·  resets in 2h 15m',
-    'out T+40m',
+    'out ~T+40m  ·  resets T+135m  ·  in 2:15:00',
+    'out ~T+40m  ·  resets in 2:15:00',
+    'out ~T+40m  ·  resets in 2h 15m',
+    'out ~T+40m · reset in 2h 15m',
+    'out ~40m · reset in 2h 15m',
+    'out ~T+40m',
   ]);
 });
 
 test('a narrower card row drops the reset clock, then the seconds, never the run-out', () => {
   const h = ctx.sessionHeat(session(0.60, 0.20, { dryAt: NOW + 2 * HOUR }), week(0.50, 0.50), NOW);
   const forms = Array.from(ctx.sessionRowWords(h, NOW, clock));
-  for (const f of forms) assert.ok(f.startsWith('out T+120m'), f);
+  for (const f of forms) assert.match(f, /^out ~(T\+120m|2h)/);
   for (let i = 1; i < forms.length; i++) assert.ok(forms[i].length < forms[i - 1].length, forms[i]);
   assert.match(forms[0], /resets T\+240m/);
   assert.doesNotMatch(forms[1], /T\+240m/);
@@ -197,6 +214,7 @@ test('a spent card row has no run-out, only the way back', () => {
   const h = ctx.sessionHeat(session(1.0, 0.60, { dryAt: NOW + MIN }), week(0.30, 0.50), NOW);
   assert.deepEqual(Array.from(ctx.sessionRowWords(h, NOW, clock)), [
     'resets T+120m  ·  in 2:00:00',
+    'resets T+120m',
     'resets in 2:00:00',
     'resets in 2h',
   ]);
@@ -204,7 +222,7 @@ test('a spent card row has no run-out, only the way back', () => {
 
 test('the card row counts down from the present, and a calm window has none', () => {
   const h = ctx.sessionHeat(session(0.50, 0.55, { dryAt: NOW + 40 * MIN }), week(0.30, 0.50), NOW);
-  assert.equal(ctx.sessionRowWords(h, NOW + 25 * MIN, clock)[1], 'out T+40m  ·  resets in 1:50:00');
+  assert.equal(ctx.sessionRowWords(h, NOW + 25 * MIN, clock)[1], 'out ~T+40m  ·  resets in 1:50:00');
   assert.equal(ctx.sessionRowWords(ctx.sessionHeat(session(0.20, 0.50), week(0.40, 0.50), NOW), NOW, clock).length, 0);
 });
 
@@ -224,8 +242,8 @@ test('multi-plan session heat ranks hottest provider and names non-Claude provid
 
   // sessionChipWords names the provider cleanly when passed
   const cw = ctx.sessionChipWords(codexDry, NOW, 'CODEX');
-  assert.equal(cw.text, 'CODEX 5-HOUR  OUT IN 35M');
-  assert.equal(cw.short, '5H OUT 35M');
+  assert.equal(cw.text, 'CODEX 5-HOUR  OUT IN ~35M');
+  assert.equal(cw.short, '5H OUT ~35M');
   const aw = ctx.sessionChipWords(agySpent, NOW, 'AGY');
-  assert.equal(aw.text, 'AGY 5-HOUR  SPENT, BACK 3H');
+  assert.equal(aw.text, 'AGY 5-HOUR  RESETS IN 2H 30M');
 });

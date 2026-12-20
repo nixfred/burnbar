@@ -1,16 +1,16 @@
 # Burn Bar 3.1
 
-[![Version](https://img.shields.io/badge/version-3.1.0-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.1.1-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Omarchy-Shell%20Plugin-ff7a18?style=flat-square&labelColor=0b111d)](manifest.json)
-[![Tests](https://img.shields.io/badge/tests-452%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
+[![Tests](https://img.shields.io/badge/tests-456%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
 [![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square&labelColor=0b111d)](LICENSE)
 
 Burn Bar puts AI subscription usage, token activity and local compute in the
-Omarchy bar. Open it to see how much quota remains and how fast you can use it
-until reset. It tracks Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs
+Omarchy bar. Open it to see how much quota you have left, when it resets
+and how much you can use each day. It tracks Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs
 and shared Ollama servers.
 
-![Budget view showing four plans with different usage and reset times](docs/img/budget-31.png)
+![Five sample plans showing local reset times, daily targets and what to do when a quota runs low](docs/img/budget-311.png)
 
 ## What's new in 3.1
 
@@ -19,8 +19,9 @@ and shared Ollama servers.
   **Show tokens** switches to the activity view.
 - **Order the subscriptions in Setup.** Move a row up to move it left.
   The strip, tooltips, gauges and cards follow the chosen order.
-- **Pace warnings are advisory.** The clock shows when usage would match even
-  spending if you stayed idle. Only exhausted windows say **SPENT**.
+- **Know when to slow down.** Each card separates the provider's reset from
+  a possible early runout and an optional break. **LIMIT HIT** means the
+  provider reports that you've used the full quota.
 
 The 3.1 budget and setup screenshots are Qt renders with sample accounts and
 usage. The architecture and feature illustrations below are from 3.0.
@@ -71,26 +72,35 @@ flowchart LR
 | **Shared Ollama (`hex`)** | Local ledger (`"source": "hex"`) + optional `hexUrl` (`/api/ps`, `/api/tags`, `/_meter/usage`) | Whole-box VRAM, warm models, swaps, multi-client tok/s | Dedicated `HEX` card (auto-merges with local lane when pointed at the same box) |
 | **Local GPU** | Ollama journal / `ollama-meter` + NVIDIA / AMD sysfs / Tegra telemetry | Offload share + GPU load, power, temp, VRAM, clock | Rightmost violet reactor core + load strip + Model Control |
 
-## Reading the budget
+## How to make your quota last
 
-A seven-day plan gives you 168 hours. An even pace uses 14.29% of the total
-per day. **15% used** means **85% left**. How far ahead of schedule that is
-depends on when the current window started.
+**Resets Tue 3:00 PM (in 2d 5h)** means your provider refreshes that usage
+limit at 3 PM Tuesday in your local time. A five-hour session and a weekly
+quota can reset at different times. Billing renewal is separate.
 
-| Time since reset | Time elapsed | Sustainable share per day | What the card says |
+**Target 12.4%/day** means you can use up to 12.4% of the full quota over
+the next 24 hours. Burn Bar divides what's left by the time until reset and
+rounds down. With less than a day left it shows an hourly target. In the
+last hour it shows how long the remaining quota needs to last.
+
+Suppose you've used 15% of a seven-day plan. You have 85% left in both cases.
+
+| Time since reset | Time left | Target | What to do |
 |---|---:|---:|---|
-| 4 hours | 2.38% | 12.4% | Above pace. Even pace in 21h 12m if idle |
-| 24 hours | 14.29% | 14.2% | On pace |
+| 4 hours | 6d 20h | 12.4%/day | **SLOW DOWN**. Use up to 12.4% per day. Or pause for 21h 12m to catch up. |
+| 24 hours | 6d | 14.1%/day | **ON TRACK**. Keep working within the daily target. |
 
-The first row reaches even pace 25h 12m into the week (15% of 168 hours).
-You can keep working. The daily share spreads the remaining quota across the
-time to reset. With less than a day left it switches to an hourly share, then
-to a reset reminder in the final hour. Each percentage refers to the full plan.
+A break is optional. In the first example, taking a break until 25h 12m
+into the week lets time catch up with the 15% already used. You still have
+85% left when the break ends. Only the provider can restore quota.
 
-The bright tick marks time elapsed. The fill shows quota used. An **ABOVE PACE**
-warning requires a gap of more than one percentage point and usage more than 5%
-above the even share. **BANKED** means at least one percentage point of unused
-share. **SPENT** appears when usage rounds to 100%.
+| What you see | What to do |
+|---|---|
+| **UNDER BUDGET** or **ON TRACK** | Keep using the plan within its target. The bright tick marks time elapsed, and the fill shows quota used. |
+| **SLOW DOWN** | Follow the lower target or switch plans. “At this rate, out by” estimates when you could run out if you keep going at your recent rate. |
+| **ALMOST OUT** | Save large tasks for later. Even 99.6% used leaves a little quota. |
+| **LIMIT HIT** | Switch plans or wait until the time marked **Resets** for that limit. |
+| **Reset time unknown** | Check the provider for the next reset. Burn Bar keeps the measured percentage and leaves the target blank. |
 
 The recommendation above the cards follows these rules.
 
@@ -103,15 +113,13 @@ The recommendation above the cards follows these rules.
   month on the same scale and turns into earliest-deadline-first as a reset
   nears.
 - **A lane you unticked is left out.** No card, no cells, no badge, no advice.
-- **A full 5-hour session window blocks a sub**, even with its week wide open,
-  and so does one that will be full inside half an hour. Claude is blocked too
-  while its 5-hour window is the one that bites (see below), so the strip never
-  warns that it is running dry and suggests it in the same breath. Sending you
-  into a wall is not guidance.
-- **A snapshot is not treated as exact.** Grok only reports its quota when Grok
-  starts, so that figure needs five times the margin before it is suggested,
-  more again once Grok has been used since, and the words say when it was
-  measured (`as of Sun 1:50 PM, used since`, and `BANKED ~49%`).
+- **Short limits count.** A full or nearly full five-hour quota can block
+  a plan even when it has plenty left this week. Burn Bar also skips plans
+  projected to run out before reset.
+- **Snapshots have a timestamp.** Grok reports quota at startup. Burn Bar
+  requires five times the usual margin to recommend that plan. When it
+  detects usage since the snapshot, it withholds the target and recommendation
+  until it gets a new reading.
 - **Timers keep counting down.** The exact provider reset anchors the clock.
   An older measurement can limit how much credit is banked while usage continues.
   The clock still advances, so the same reading keeps the same catch-up time.
@@ -159,19 +167,16 @@ Ollama model is still required for the lane to report inference activity.
 
 ## The strip
 
-The chip names a subscription and says `OVER PACE` or `SPENT`. Click it to
+The chip names a subscription and says `SLOW DOWN`, `ALMOST OUT` or `LIMIT HIT`. Click it to
 dismiss that warning until the window resets or the warning gets worse.
 When no warning is active, the chip can suggest a subscription to use next.
 Turn off **Suggest a sub** in Setup to keep warnings only.
 
-Claude's 5-hour window gets the chip too, the moment it is the one that bites:
-running dry before its reset at the measured rate (`CLAUDE 5-HOUR  OUT IN 40M`,
-then `RUNNING OUT` once that moment passes) or spent (`SPENT, BACK 2H`). How
-much is gone and how far over pace it is are not reasons on their own: 70% with
-the clock on its side is not news. It outranks a week that is merely over pace,
-because it locks you out in hours and a week takes days; a week that is spent
-or way over keeps the chip, because that wall is already up. While the 5-hour
-chip shows it is the only thing on the strip or in the cockpit that pulses.
+A five-hour warning can appear here too. `CLAUDE 5-HOUR  OUT IN ~40M` means
+your recent usage could exhaust the session in about 40 minutes. Slow down or
+switch plans. `CLAUDE 5-HOUR  RESETS IN 2H` means the session limit is already
+hit and will refresh in two hours. Hover for the local reset time. Only the
+five-hour warning pulses while it has the chip.
 
 The default subscription order is Antigravity, Grok, Claude, Codex, Kimi,
 Zcode. Only detected and enabled lanes appear. When Claude sits immediately
@@ -200,11 +205,10 @@ The whole strip sits inside a recessed machined housing bezel (turning urgent
 red on collector fault). Each lane carries a tinted plate, vertical thermal cell
 gradients, and a baseline in its own identity hue (Antigravity electric blue,
 Claude orange, Codex teal/emerald, Grok violet, Kimi cyan, Zcode amber, local
-violet). Hovering a section brightens it and shows a tooltip for **that agent
-only**: totals, the current bucket, session count, account label, and quota
-standing for the cloud lanes (plus Claude's 5-hour window while it is about to
-run out and snapshot age for Grok or paused Antigravity); state, load, backend,
-resident model, and warm-model count for local.
+violet). Hover over a cloud lane to see its token totals, account, quota,
+reset time, usage target and any five-hour warning. Grok and paused Antigravity
+also show when the last snapshot was taken. The local lane shows state, load,
+backend, resident model and warm-model count.
 
 | Input | Does |
 |---|---|
@@ -238,7 +242,7 @@ month, for Kimi):
 
 | Flame | Means |
 |---|---|
-| Red, on fire | Going into debt: more than the margin above an even spend, or spent |
+| Red, on fire | Above the margin, almost out, at the limit or projected to run out early |
 | Green, steady burn | On pace: within the margin either side |
 | Blue, gone cold | More in the bank than the time left can use: more than the margin below |
 | Dashed grey | Not measured: no limit reading, or one too old to trust. Never guessed |
@@ -260,8 +264,7 @@ The colours come from the Omarchy theme and are ranked by how far they stand out
 from the bar: red the most, because a plan in debt can stop the work; blue in
 the middle; green faded, because on pace needs nothing from you. Ranking by
 contrast keeps them apart in themes whose blue and green nearly match. Only the
-flame holding Claude pulses, and only while its 5-hour window is the thing that
-bites.
+flame for the plan with the active five-hour warning pulses.
 
 ## The cockpit
 
@@ -280,19 +283,14 @@ The panel itself stays on one screen.
 - **Additional windows** show their own usage and reset times. Expired or
   unreadable values stay blank until the provider reports a usable reading.
 
-**5-hour session windows** are hidden by default, because the weekly and
-monthly windows are usually the ones that bite. Turn them on in SETUP and they
-take their place above the rest. Hidden or not, a full or running-dry 5-hour
-window on any subscription (Claude, Codex, Kimi, Antigravity) keeps that sub out
-of the advice, can claim the strip's `5-HOUR` chip (with at most one pulse on
-screen), and surfaces on its card: how much is gone, when it runs out first,
-then when it resets by the clock and counting down (a narrow card shortens the
-reset, never the run-out), and its own OVER / WAY OVER verdict when its ratio
-earns it, otherwise RUNNING DRY or SPENT. Calm, it stays out of the way.
+**5-hour session limits** appear automatically when you're close to the
+limit, likely to run out early or already at the limit. The row separates
+the predicted runout from the session reset. Turn on **5-hour windows**
+in Setup to keep them visible all the time.
 
-**Stop-clock & offload autopilot.** When no sub is over pace or hot on a 5-hour
-window, the strip chip surfaces an actionable daily stop-clock (`STOP 4:40P`)
-whenever current burn rate will exhaust today's share within 12 hours. When
+**Suggested pauses.** If your current rate would use up the daily share
+within 12 hours, the strip can suggest a break (`PAUSE BY 4:40P`). You can
+also slow down and follow the target on the card. When
 every cloud subscription is resting or spent and a shared Ollama box is online,
 idle, and has a model warm, the strip offers `USE HEX` and the cockpit banner
 names the warm model ready for offload.
@@ -627,7 +625,7 @@ Set from the Omarchy plugin settings UI, or in `shell.json`.
 | `laneOrder` | `""` | Comma-separated subscription IDs. Defaults to `agy,grok,claude,codex,kimi,zcode`. Unknown and repeated IDs are ignored. Missing IDs follow in default order |
 | `hero` | `budget` | Remaining budget and sustainable pace (`budget`) or token activity (`tokens`) |
 | `glow` | `pace` | What lights a card up: `pace`, `burn`, `spent`, `stop` or `off` |
-| `showSession` | false | Always list 5-hour session windows on the cards. Off, Claude's still appears on its card and the strip while it is the one about to run out (and Antigravity keeps its 5-hour window when no weekly window exists) |
+| `showSession` | false | Show all five-hour limits. Urgent sessions always appear. Antigravity keeps its five-hour quota visible when no weekly quota is available |
 | `advice` | true | With two or more subscriptions, name the one to use next on the strip when nothing is over pace. The local GPU is never suggested |
 | `showAccounts` | true | Name the login each subscription is signed in to, on its card and in its tooltip. Turn it off before a screen share |
 | `maxPerLane` | 10 | Physical ceiling per visible lane in tenths of an inch (2-40; `10` = 1 inch per lane). Still shrinks when the bar is crowded; floor always wins |
@@ -670,7 +668,7 @@ shrink loop or crowds right-edge icons.
 ./tests/test.sh
 ```
 
-The test suite covers 322 Python tests and 130 Node tests, plus an end-to-end
+The test suite covers 322 Python tests and 134 Node tests, plus an end-to-end
 synthetic fixture under a pinned clock. The layout tests exercise all 720
 subscription orders and 256 combinations of visibility, gauges and local compute.
 
@@ -696,7 +694,7 @@ subscription orders and 256 combinations of visibility, gauges and local compute
 
 ## Changes
 
-See [CHANGELOG.md](CHANGELOG.md). The running version (`3.1.0`) is printed at
+See [CHANGELOG.md](CHANGELOG.md). The running version (`3.1.1`) is printed at
 the foot of the cockpit and in SETUP, read live from [manifest.json](manifest.json).
 
 ## Credits

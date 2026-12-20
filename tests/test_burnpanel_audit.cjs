@@ -257,8 +257,8 @@ test("Law 17 pixel-height budget: 1-row and 2-row worst-case panels fit inside 1
 
 test("PNL-3: budget hero guards missing limits and shows remaining share without counting up", () => {
   const hero = extractBlock(qml, "id: heroRow");
-  assert.match(hero, /\(card\.budgetHero && card\.primary\)\s*\? Math\.max\(0, 100 - Math\.round\(Number\(card\.primary\.percent\) \* 100\)\)/);
-  assert.match(hero, /panel\.windowShort\(card\.primary\.label\) \+ " left"/);
+  assert.match(hero, /\(card\.budgetHero && card\.primary\)\s*\? panel\.widget\.quotaShare\(card\.primary\.percent, true\)/);
+  assert.match(hero, /"left this " \+ panel\.widget\.windowWord\(card\.primary\)/);
   assert.match(hero, /panel\.allowanceText\(card\.live\)/);
 });
 
@@ -286,24 +286,38 @@ test("PNL-8: verdict, daily allowance and pace text use the live clock together"
     Qt: { formatDateTime: () => "Thu 5:00 PM", formatTime: () => "5:00 PM" },
   };
   vm.createContext(ctx);
-  vm.runInContext(extractFunction(fs.readFileSync(path.join(repo, "BarWidget.qml"), "utf8"), "paceLive"), ctx);
-  ctx.panel.widget.paceLive = ctx.paceLive;
-  for (const fn of ["windowLive","paceVerdict","paceText","dayClockText","clockText","shareText","allowanceText"])
+  const widget = fs.readFileSync(path.join(repo, "BarWidget.qml"), "utf8");
+  for (const fn of ["paceLive", "resetTime", "calendarTime", "spanWords", "quotaShare", "targetText", "usageAdvice"]) {
+    vm.runInContext(extractFunction(widget, fn), ctx);
+    ctx.panel.widget[fn] = ctx[fn];
+  }
+  for (const fn of ["windowLive","paceVerdict","paceText","clockText","shareText","allowanceText"])
     vm.runInContext(extractFunction(qml, fn), ctx);
   function row(percent, elapsedHours, span = week) {
     return { percent, pace: { ratio: 9, resetsMs: now + span - elapsedHours * hour, windowMs: span } };
   }
   const early = row(0.15, 4), day = row(0.15, 24);
-  assert.equal(ctx.paceVerdict(early,false).word, "ABOVE PACE");
-  assert.equal(ctx.allowanceText(ctx.windowLive(early,false)), "12.4% / day");
-  assert.match(ctx.paceText(early,false).text, /Even pace in 21.2h if idle/);
+  assert.equal(ctx.paceVerdict(early,false).word, "SLOW DOWN");
+  assert.equal(ctx.allowanceText(ctx.windowLive(early,false)), "Target 12.4%/day");
+  assert.match(ctx.paceText(early,false).text, /Use up to 12.4% per day\.\nOr pause for 21h 12m to catch up\./);
   for (const lim of [day, row(0.5, 0.48 * 168), row(0.004, 0.001 * 168)]) {
-    assert.equal(ctx.paceVerdict(lim,false).word, "ON PACE");
+    assert.equal(ctx.paceVerdict(lim,false).word, "ON TRACK");
     assert.equal(ctx.paceText(lim,false).urgent, false);
-    assert.doesNotMatch(ctx.paceText(lim,false).text, /idle|empty/);
+    assert.doesNotMatch(ctx.paceText(lim,false).text, /pause|wait|empty/);
   }
-  assert.equal(ctx.paceVerdict(row(1, 5),false).word, "SPENT");
-  assert.equal(ctx.allowanceText(ctx.windowLive(row(0.4, 2, 5*hour),false)), "20.0% / hour");
+  assert.equal(ctx.paceVerdict(row(1, 5),false).word, "LIMIT HIT");
+  assert.equal(ctx.paceVerdict(row(0.996, 5),false).word, "ALMOST OUT");
+  assert.equal(ctx.paceText(row(1, 5), false).text, "Switch plans or wait for the reset.");
+  assert.equal(ctx.allowanceText(ctx.windowLive(row(0.4, 2, 5*hour),false)), "Target 20%/hour");
+  const fast = row(0.50, 84);
+  fast.pace.dryAt = now + 2 * hour;
+  fast.pace.ratePerHour = 0.25;
+  assert.equal(ctx.paceVerdict(fast, false).word, "SLOW DOWN");
+  assert.equal(ctx.paceText(fast, false).urgent, true);
+  assert.match(ctx.paceText(fast, false).text, /Slow to 14.2% per day.*\nAt this rate, out by Thu 5:00 PM/);
+  const last = row(0.80, 4.5, 5 * hour);
+  assert.equal(ctx.allowanceText(ctx.windowLive(last,false)), "");
+  assert.match(ctx.paceText(last, false).text, /30m/);
   assert.equal(ctx.paceText(early,true).text, "");
   assert.equal(ctx.paceVerdict(row(0.2, 169),false).word, "");
   assert.equal(ctx.shareText(0.00001), "<0.1%");
@@ -595,12 +609,16 @@ test("listWatchdog escalates to listKillTimer SIGKILL after 3s like actionWatchd
 test("Multi-plan shortWindow, HEX swap-thrash guard, and offload guideAside wiring in BurnPanel.qml", () => {
   assert.match(qml, /panel\.widget\.sessionHeatFor\(card\.agent,\s*Date\.now\(\)\)/);
   assert.match(qml, /!panel\.isSessionWindow\(card\.primary \? card\.primary\.label : ""\)/);
+  assert.match(qml, /visible: alertLabel !== ""/);
+  assert.match(qml, /var alert = shortWindow\.alertLabel[\s\S]*row\.label !== main && row\.label !== alert/);
   assert.match(qml, /panel\.widget\.hexOffload\.ready[\s\S]*hex idle/);
   assert.match(qml, /panel\.widget\.hexThrash[\s\S]*new model evicts it/);
 });
 
-test("Hero subtitle leads with reset countdown and gives line 2 full card width", () => {
+test("Hero reserves the second line for the reset clock before optional details", () => {
   const heroBlock = extractBlock(qml, "id: heroRow");
-  assert.match(heroBlock, /return \(String\(primary\.resetsAt \|\| ""\) !== "" \? "resets in " \+ panel\.untilText\(primary\.resetsAt\) : "window untouched"\)/);
+  assert.match(heroBlock, /return panel\.widget\.resetText\(panel\.widget\.resetTime\(primary\), Date\.now\(\), false\)/);
+  assert.match(heroBlock, /resetMetrics\.advanceWidth\(full\) <= width/);
+  assert.doesNotMatch(heroBlock, /window untouched|resets in rolled over/);
   assert.match(heroBlock, /panel\.allowanceText\(card\.live\)/);
 });

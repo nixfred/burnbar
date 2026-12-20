@@ -340,7 +340,7 @@ function evalWorstPace(opts) {
     worstSessionHeat: opts.heat || { hot: false, stage: 0, resetsMs: 0, agent: '' },
   };
   vm.createContext(ctx);
-  for (const fn of ['subName', 'paceStage', 'spanShort', 'sessionOutranks', 'sessionChipWords', 'stopClockChip']) {
+  for (const fn of ['subName', 'paceStage', 'quotaShare', 'spanShort', 'spanWords', 'sessionOutranks', 'sessionChipWords', 'stopClockChip']) {
     vm.runInContext(extractFn(fn), ctx);
   }
   return vm.runInContext('(() => ' + extractPropBlock('worstPace') + ')()', ctx);
@@ -369,15 +369,23 @@ test('BAR-5: worstPace returns none on collector fault, ranks stage before ratio
   });
   assert.equal(spentWins.key, 'codex|weekly');
   assert.equal(spentWins.stage, 4);
-  assert.equal(spentWins.text, 'CODEX  SPENT');
+  assert.equal(spentWins.text, 'CODEX  LIMIT HIT');
 
   const first = evalWorstPace({
     svc: { codexWeekly: 0.15, codexWeeklyPace: { ratio: -1, resetsMs: NOW + 7 * DAY } },
     liveFor: () => ({ spent: false, over: true, ratio: -1 }),
   });
-  assert.equal(first.text, 'CODEX  OVER PACE');
+  assert.equal(first.text, 'CODEX  SLOW DOWN');
   assert.equal(first.stage, 1);
-  assert.equal(first.mult, 'FAST');
+  assert.equal(first.mult, 'SLOW');
+
+  const forecast = evalWorstPace({
+    svc: { codexWeekly: 0.2, codexWeeklyPace: { ratio: 0.4, resetsMs: NOW + 84 * HOUR } },
+    liveFor: () => ({ spent: false, over: false, ratio: 0.4, dryAt: NOW + 4 * HOUR }),
+  });
+  assert.equal(forecast.text, 'CODEX  SLOW DOWN');
+  assert.equal(forecast.mult, 'SLOW');
+  assert.equal(evalWorstPace({svc: {codexWeeklyPace: {ratio: 1.9}}}).text, '');
 
   // Ahead/on-pace live reading skips candidate (no false "REST 1M").
   const skipped = evalWorstPace({
@@ -455,7 +463,8 @@ test('BAR-7: old samples never restart a past deadline or earn unsupported credi
   vm.createContext(ctx);
   for (const fn of ['paceLive', 'guidePick', 'spanWords', 'subName', 'subLimits', 'subMeta',
     'isSessionLabel', 'primaryLimit', 'limitUsable', 'isSnapshot', 'snapshotOutrun',
-    'asOfText', 'subBurning', 'standingAt', 'liveFor', 'standingText', 'guideReason', 'windowWord']) {
+    'asOfText', 'subBurning', 'standingAt', 'liveFor', 'standingText', 'guideReason', 'windowWord',
+    'quotaShare', 'targetText', 'usageAdvice', 'calendarTime', 'resetTime', 'resetText']) {
     vm.runInContext(extractFn(fn), ctx);
   }
 
@@ -464,7 +473,7 @@ test('BAR-7: old samples never restart a past deadline or earn unsupported credi
   assert.equal(grokLive.comeBackAt, 0);
   assert.equal(grokLive.comeBackMs, 0);
   assert.equal(grokLive.banked, 0);
-  assert.match(ctx.standingText('grok', NOW, false), /pace uncertain.*as of .*, used since/);
+  assert.match(ctx.standingText('grok', NOW, false), /Usage changed.*as of .*, used since/);
 
   // Only Claude still has a deficit on the current clock.
   const claudeLive = ctx.liveFor('claude', NOW);
@@ -584,7 +593,7 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
 
 // ── BAR-9: zoneAgy asOfText & flamesTooltip explanations ────────────────────
 
-test('BAR-9: zoneAgy shows asOfText for snapshots; flamesTooltip distinguishes stale, expired, untouched, and snapshot live', () => {
+test('BAR-9: tooltips distinguish stale, expired, missing reset and snapshot readings', () => {
   const freshMs = NOW - 60e3;
   const oldMs = NOW - 5 * HOUR;
   const futureReset = NOW + 3 * DAY;
@@ -629,17 +638,22 @@ test('BAR-9: zoneAgy shows asOfText for snapshots; flamesTooltip distinguishes s
   for (const fn of ['compact', 'windowLabel', 'accountLine', 'quotaText', 'adviceLines', 'sessionTipLine', 'standingText',
     'liveFor', 'standingAt', 'subBurning', 'subName', 'subLimits', 'subMeta', 'isSessionLabel', 'sessionLimit',
     'sessionHeat', 'sessionHeatFor', 'primaryLimit', 'limitUsable', 'isSnapshot', 'snapshotOutrun', 'asOfText',
-    'paceLive', 'paceMargin', 'windowWord', 'spanWords', 'zoneTooltip', 'flamesTooltip']) {
+    'paceLive', 'paceMargin', 'windowWord', 'spanWords', 'zoneTooltip', 'flamesTooltip',
+    'quotaShare', 'targetText', 'usageAdvice', 'calendarTime', 'resetTime', 'resetText']) {
     vm.runInContext(extractFn(fn), ctx);
   }
 
   const agyTip = ctx.zoneTooltip(6);
-  assert.match(agyTip, /5-hour quota 25%  ·  as of Thu 1:00 PM/);
+  assert.match(agyTip, /5-hour quota 25% used  ·  as of Thu 1:00 PM/);
+  assert.match(agyTip, /Resets Thu 1:00 PM \(in 3d\)/);
 
   const ft = ctx.flamesTooltip();
   assert.match(ft, /CLAUDE  ·  not measured\nlast limit reading 1:00 PM, too old to judge by/);
-  assert.match(ft, /CODEX  ·  not measured\nwindow expired/);
-  assert.match(ft, /KIMI  ·  not measured\nwindow untouched/);
+  assert.match(ft, /CODEX  ·  not measured\nWaiting for usage after reset/);
+  assert.match(ft, /KIMI  ·  not measured\n0% used  ·  Reset time unknown/);
+  svc.kimiLimits[0].percent = 0.31;
+  assert.match(ctx.flamesTooltip(), /31% used  ·  Reset time unknown/);
+  assert.doesNotMatch(ctx.zoneTooltip(4), /untouched|1970/);
   assert.match(ft, /GROK  ·  gone cold\n.*·  as of Thu 1:00 PM/);
 });
 
@@ -828,8 +842,8 @@ test('Stop-clock chip, HEX offload autopilot, and swap-thrash guard pure helpers
     { id: 'grok', label: 'GROK', pace: { stopAtMs: NOW + 20 * 60e3, resetsMs: NOW + 2 * DAY }, live: { spent: false, over: true }, ack: false },
     { id: 'kimi', label: 'KIMI', pace: { stopAtMs: NOW + 15 * HOUR, resetsMs: NOW + 5 * DAY }, live: { spent: false, over: false }, ack: false },
   ], NOW, clock, '#f5a623');
-  assert.equal(chip.text, 'CODEX STOP T+45m');
-  assert.equal(chip.short, 'STOP T+45m');
+  assert.equal(chip.text, 'CODEX PAUSE BY T+45m');
+  assert.equal(chip.short, 'PAUSE T+45m');
   assert.equal(chip.key, 'codex|stop');
   assert.equal(chip.advice, false, '<1h stop clock pulses');
 

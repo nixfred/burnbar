@@ -21,7 +21,8 @@ function extract(name) {
   }
   throw new Error('unbalanced braces in ' + name);
 }
-for (const f of ['paceLive', 'guidePick', 'guideBlocked', 'sessionHeat', 'spanWords', 'clockSpan', 'spanShort']) vm.runInContext(extract(f), ctx);
+for (const f of ['paceLive', 'guidePick', 'guideBlocked', 'sessionHeat', 'spanWords', 'clockSpan', 'spanShort',
+  'quotaShare', 'targetText', 'usageAdvice', 'calendarTime', 'resetTime', 'resetText']) vm.runInContext(extract(f), ctx);
 
 const HOUR = 3600e3, DAY = 24 * HOUR, WEEK = 7 * DAY, MONTH = 30 * DAY;
 const NOW = 1_800_000_000_000;
@@ -85,17 +86,70 @@ test('spent out comes back at the reset, never before', () => {
   assert.equal(w.room, 0);
 });
 
-test('spent while AHEAD of the clock still comes back at the reset, not in 1970', () => {
-  // k3 caught this the day it was written: 99.6% used in the last hour of a week
-  // is "ahead" (elapsed 99.9%), so the come-back time was never set and the
-  // card printed new Date(0).
-  const w = win(0.996, 0.999);
-  assert.equal(w.spent, true);
-  assert.equal(w.banked, 0);
-  assert.equal(w.comeBackAt, w.resetsMs);
-  assert.ok(w.comeBackMs > 0);
-  const even = win(0.997, 0.997);             // used == elapsed exactly
-  assert.equal(even.comeBackAt, even.resetsMs);
+test('a fraction left stays visible, even when the quota rounds to 100%', () => {
+  for (const amount of [0.995, 0.996, 0.997, 0.99999]) {
+    const w = win(amount, 0.999);
+    assert.equal(w.spent, false);
+    assert.equal(w.low, true);
+    assert.equal(ctx.quotaShare(amount, true), '<1%');
+    assert.equal(ctx.quotaShare(amount, false), '>99%');
+    assert.doesNotMatch(ctx.usageAdvice(w, NOW, false), /wait|1970/);
+  }
+  const full = win(1, 0.999);
+  assert.equal(full.comeBackAt, full.resetsMs);
+  assert.ok(full.comeBackMs > 0);
+  assert.equal(ctx.quotaShare(1, true), '0%');
+  assert.equal(ctx.quotaShare(1, false), '100%');
+  assert.equal(ctx.quotaShare(0.002, true), '>99%');
+  assert.equal(ctx.quotaShare(0.002, false), '<1%');
+});
+
+test('reset captions use the precise provider clock and never invent a date', () => {
+  const exact = NOW + 29000;
+  const row = { resetsAt: new Date(exact).toISOString(), pace: { resetsMs: NOW } };
+  ctx.Qt = { formatDateTime: (d, fmt) => fmt + '@' + d.getTime() };
+  assert.equal(ctx.resetTime(row), exact);
+  assert.equal(ctx.resetText(exact, NOW, false), 'Resets ddd h:mm AP@' + exact + ' (in <1m)');
+  assert.equal(ctx.resetText(NOW + MONTH, NOW, true), 'Resets MMM d h:mm AP@' + (NOW + MONTH));
+  assert.equal(ctx.resetTime({pace:{resetsMs:exact}}), exact);
+  assert.equal(ctx.resetText(exact, exact, false), 'Waiting for usage after reset');
+  for (const bad of [null, {}, {percent:0.5, resetsAt:'unknown'}, {pace:{resetsMs:Infinity}}])
+    assert.equal(ctx.resetText(ctx.resetTime(bad), NOW, false), 'Reset time unknown');
+});
+
+test('following the displayed hourly or daily target never exceeds the quota', () => {
+  const make = (used, hours) => ctx.paceLive(used, NOW + hours * HOUR, MONTH, NOW);
+  assert.equal(ctx.targetText(make(0.15, 144), false), '14.1% per day');
+  assert.equal(ctx.targetText(make(0.15, 24), false), '85% per day');
+  assert.equal(ctx.targetText(make(0.15, 1), true), '85%/hour');
+  assert.equal(ctx.targetText(make(0.15, 0.99), false), '');
+  assert.equal(ctx.targetText(make(1, 3), false), '');
+  for (const hours of [1, 2.4, 23.999, 24, 25.5, 164, 720]) {
+    for (let i = 0; i < 1000; i++) {
+      const plan = make(i / 1000, hours);
+      const target = ctx.targetText(plan, true);
+      const periods = hours / (hours < 24 ? 1 : 24);
+      if (target.startsWith('<')) {
+        assert.ok((1 - plan.used) * 100 / periods < 0.01);
+      } else {
+        const budget = parseFloat(target) * periods;
+        assert.ok(budget <= 100 * (1 - plan.used) + 1e-9, target);
+      }
+    }
+  }
+});
+
+test('an early runout overrides apparent savings in advice and recommendations', () => {
+  ctx.Qt = { formatDateTime: () => 'Thu 5:00 PM' };
+  const risk = ctx.paceLive(0.2, NOW + 84 * HOUR, WEEK, NOW, NOW, NOW + 4 * HOUR);
+  assert.ok(risk.banked > 0);
+  assert.match(ctx.usageAdvice(risk, NOW, false), /^Slow to 22.8% per day\.\nAt this rate, out by Thu 5:00 PM/);
+  const other = ctx.paceLive(0.45, NOW + 84 * HOUR, WEEK, NOW);
+  const g = ctx.guidePick([{id:'codex', live:risk, fresh:true}, {id:'claude', live:other, fresh:true}], 'codex');
+  assert.equal(g.pick, 'claude');
+  assert.equal(g.risk, 'codex');
+  for (const dry of [NOW - HOUR, NOW, NOW + 84 * HOUR, NOW + WEEK])
+    assert.equal(ctx.paceLive(0.2, NOW + 84 * HOUR, WEEK, NOW, NOW, dry).dryAt, 0);
 });
 
 test('inside 5% of an even spend is on pace, not told to go away', () => {

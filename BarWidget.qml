@@ -485,11 +485,20 @@ BarWidget {
   // A weekly figure the service could not vouch for reads as unknown, with
   // the age of the record behind it, never as a confident 0%.
   function quotaText(percent, updatedAt) {
-    if (percent < 0) {
+    if (typeof percent !== "number" || !isFinite(percent) || percent < 0) {
       var t = Number(updatedAt) || 0
       return t > 0 ? "unknown  ·  measured " + Qt.formatTime(new Date(t), "h:mm AP") : "unknown"
     }
-    return Math.round(percent * 100) + "%"
+    return quotaShare(percent, false) + " used"
+  }
+
+  // Rounding must never turn an almost full window into a lockout.
+  function quotaShare(used, remaining) {
+    var p = Math.max(0, Math.min(1, used))
+    var n = Math.round(p * 100)
+    if (p > 0 && n === 0) return remaining ? ">99%" : "<1%"
+    if (p < 1 && n === 100) return remaining ? "<1%" : ">99%"
+    return (remaining ? 100 - n : n) + "%"
   }
 
   // "5h", "1h40m", "30m", never a window rounded to the nearest hour.
@@ -517,9 +526,9 @@ BarWidget {
     var st = standingText(id, now, true)
     var g = guidance
     var mark = g && g.count >= 2 && g.pick === id ? "\n▶ the one to use " + (g.urgent ? "now" : "next") : ""
-    var live = liveFor(id, now)
     var sh = sessionHeatFor(id, now)
-    var offload = hexOffload.ready && ((live && (live.spent || live.over)) || sh.hot)
+    var live = liveFor(id, now)
+    var offload = hexOffload.ready && ((live && (live.over || live.dryAt || live.low)) || sh.hot)
       ? "\n▶ hex idle  ·  " + hexOffload.model + " warm" : ""
     return (st !== "" ? "\n" + st : "") + mark + offload
   }
@@ -530,9 +539,9 @@ BarWidget {
     if (!sh.hot) return ""
     var prim = primaryLimit(id)
     if (prim && /session|5-hour/i.test(String(prim.label || ""))) return ""
-    return "\n5-hour window " + Math.round(sh.used * 100) + "%  ·  resets "
-      + Qt.formatDateTime(new Date(sh.resetsMs), "h:mm AP")
-      + " (in " + spanWords(sh.resetsMs - now) + ")"
+    var warning = sh.spent ? "Limit reached" : sh.dryAt ? "May run out " + calendarTime(sh.dryAt, now) : "Almost out"
+    return "\n5-hour quota " + quotaShare(sh.used, false) + " used  ·  " + resetText(sh.resetsMs, now, false)
+      + "\n" + warning
   }
 
   function zoneTooltip(zone) {
@@ -550,21 +559,21 @@ BarWidget {
       return "CLAUDE  ·  " + compact(svc.claudeTotal) + " tokens / last " + span + accountLine("claude")
         + "\nnow " + compact(svc.claudeLatest) + " this bucket  ·  " + svc.claudeSessions + " sessions"
         + "\nweekly quota " + quotaText(svc.claudeWeekly, svc.claudeLimitsMeasuredAt)
-        + sessionTipLine("claude")
         + adviceLines("claude")
+        + sessionTipLine("claude")
     if (zone === zoneCodex)
       return "CODEX  ·  " + compact(svc.codexTotal) + " tokens / last " + span + accountLine("codex")
         + "\nnow " + compact(svc.codexLatest) + " this bucket  ·  " + svc.codexSessions + " sessions"
         + "\nweekly quota " + quotaText(svc.codexWeekly, svc.codexLimitsMeasuredAt)
-        + sessionTipLine("codex")
         + adviceLines("codex")
+        + sessionTipLine("codex")
     if (zone === zoneKimi)
       return "KIMI  ·  " + compact(svc.kimiTotal) + " tokens / last " + span + accountLine("kimi")
         + "\nnow " + compact(svc.kimiLatest) + " this bucket  ·  " + svc.kimiSessions + " sessions"
         + "\n" + (svc.kimiPlanTier !== "" ? svc.kimiPlanTier + " plan" : "plan unknown")
         + "  ·  monthly quota " + quotaText(svc.kimiMonthly, svc.kimiLimitsMeasuredAt)
-        + sessionTipLine("kimi")
         + adviceLines("kimi")
+        + sessionTipLine("kimi")
     if (zone === zoneZcode)
       return "ZCODE  ·  " + compact(svc.zcodeTotal) + " tokens / last " + span + accountLine("zcode")
         + "\nnow " + compact(svc.zcodeLatest) + " this bucket  ·  " + svc.zcodeSessions + " sessions"
@@ -577,8 +586,8 @@ BarWidget {
         + quotaText(svc.agyQuota, svc.agyLimitsMeasuredAt)
         + (svc.agyQuota >= 0 && asOfText("agy") !== "" ? "  ·  " + asOfText("agy") : "")
         + (svc.agyLimitsStatus !== "" ? "\n" + svc.agyLimitsStatus : "")
-        + sessionTipLine("agy")
         + adviceLines("agy")
+        + sessionTipLine("agy")
     if (zone === zoneGrok)
       return "GROK  ·  " + compact(svc.grokTotal) + " tokens / last " + span + accountLine("grok")
         + "\nnow " + compact(svc.grokLatest) + " this bucket  ·  " + svc.grokSessions + " sessions"
@@ -586,8 +595,8 @@ BarWidget {
         + "weekly quota " + quotaText(svc.grokWeekly, svc.grokLimitsMeasuredAt)
         + (svc.grokWeekly >= 0 && asOfText("grok") !== "" ? "  ·  " + asOfText("grok") : "")
         + (svc.grokLimitsStatus !== "" ? "\n" + svc.grokLimitsStatus : "")
-        + sessionTipLine("grok")
         + adviceLines("grok")
+        + sessionTipLine("grok")
     if (zone === zoneLocal)
       return svc.localHost.toUpperCase() + "  ·  " + (!svc.localOnline
           ? "Ollama offline" + (svc.localError !== "" ? "\n" + svc.localError : "")
@@ -638,21 +647,20 @@ BarWidget {
       var seen = Number(meta.measuredAt) || 0
       var asOf = asOfText(id)
       if (live) {
-        line += "\n" + Math.round(live.used * 100) + "% used  ·  " + Math.round(live.elapsed * 100) + "% of the "
+        line += "\n" + quotaShare(live.used, false) + " used  ·  " + Math.round(live.elapsed * 100) + "% of the "
           + windowWord(limit) + " gone  ·  on pace within " + Math.round(paceMargin(live.elapsed) * 100) + " pts"
           + (asOf !== "" ? "  ·  " + asOf : "")
+        line += "\n" + standingText(id, now, true)
       } else if (seen > 0 && svc && svc.limitsStale(meta.measuredAt, meta.live)) {
         line += "\nlast limit reading " + Qt.formatTime(new Date(seen), "h:mm AP") + ", too old to judge by"
       } else if (limit && svc && svc.limitExpired(limit)) {
-        line += "\nwindow expired"
-      } else if (limit && seen > 0 && Number(limit.percent) >= 0) {
-        line += "\nwindow untouched"
+        line += "\nWaiting for usage after reset"
+      } else if (limitUsable(id, limit)) {
+        line += "\n" + quotaShare(limit.percent, false) + " used  ·  " + resetText(resetTime(limit), now, false)
       } else {
         line += "\nno limit reading to judge it by"
       }
-      if (id === "claude" && claudeSessionHeat.hot)
-        line += "\n5-hour window " + Math.round(claudeSessionHeat.used * 100) + "%  ·  resets "
-          + Qt.formatDateTime(new Date(claudeSessionHeat.resetsMs), "h:mm AP")
+      line += sessionTipLine(id)
       out.push(line)
     }
     return out.length > 0 ? out.join("\n\n") : "Burn Bar: no subscriptions seen on this machine"
@@ -1034,18 +1042,15 @@ BarWidget {
     return String(Math.round(v))
   }
 
-  // Escalation stages, and they only exist while a window is over pace: being
-  // nearly spent at the END of a window you spent evenly is not news. A warning
-  // you have already seen and clicked away is not news either, but the NEXT
-  // stage is - which is the whole point of numbering them.
-  //   1 over pace   2 way over (1.5x)   3 badly over (2.5x)   4 spent out early
+  // An acknowledged warning reopens if the situation gets worse.
+  //   1 over pace   2 way over (1.5x)   3 almost out or 2.5x   4 limit hit
   function paceStage(ratio, percent) {
     var r = Number(ratio), p = Number(percent)
     // Within 5% of an even spend is on pace everywhere: the panel already
     // refused to print a multiplier there while the badge said "1.0x OVER".
-    // 99.5% rounds to "100%" everywhere it is printed, so it is spent here too:
-    // a headline saying 100% over a badge still breathing "slow down" disagrees.
-    if (p >= 0.995) return 4
+    // Acknowledging an almost-full warning must not hide an actual limit.
+    if (p >= 1) return 4
+    if (p >= 0.995) return 3
     if (!(r > 1.05)) return 0
     if (r > 2.5) return 3
     if (r > 1.5) return 2
@@ -1086,7 +1091,7 @@ BarWidget {
   }
 
   // Pick the soonest actionable daily stop-clock (within 12h, before reset,
-  // not already spent/over) so the strip can show "STOP 4:40P" before today's
+  // not already spent/over) so the strip can show "PAUSE BY 4:40P" before today's
   // share runs out. Pure, so it is tested.
   function stopClockChip(rows, nowMs, clockFn, warnColor) {
     var now = Number(nowMs) || Date.now()
@@ -1094,7 +1099,7 @@ BarWidget {
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i]
       if (!r || !r.pace || r.ack) continue
-      if (r.live && (r.live.spent || r.live.over)) continue
+      if (r.live && (r.live.spent || r.live.low || r.live.over || r.live.leftMs < 86400000)) continue
       var stopAt = Number(r.pace.stopAtMs) || 0
       var resets = Number(r.pace.resetsMs) || 0
       if (!(stopAt > now && stopAt - now <= 12 * 3600000)) continue
@@ -1107,10 +1112,10 @@ BarWidget {
     var stamp = clockFn(best.stopAt)
     var prefix = best.id === "agy" ? "AGY" : best.label
     return {
-      text: prefix + " STOP " + stamp,
-      short: "STOP " + stamp,
-      third: stamp,
-      mult: "STOP",
+      text: prefix + " PAUSE BY " + stamp,
+      short: "PAUSE " + stamp,
+      third: "SLOW DOWN",
+      mult: "SLOW",
       stage: 1,
       key: best.id + "|stop",
       resets: best.resets,
@@ -1183,16 +1188,18 @@ BarWidget {
       var id = key.split("|")[0]
       if (!focusOk(id)) continue
       var live = liveFor(id, now)
+      if (!live) continue
       var stopAck = root.paceAck ? root.paceAck[id + "|stop"] : null
       var stopResets = Number(pace.resetsMs) || 0
       stopCandidates.push({
         id: id, label: rows[i][0], pace: pace, live: live,
         ack: !!(stopAck && Number(stopAck.stage) >= 1 && Number(stopAck.resets) === stopResets),
       })
-      var r = live ? Number(live.ratio) : Number(pace.ratio)
-      if (live ? !live.over && !live.spent : !(r > 1.05)) continue
+      var r = Number(live.ratio)
+      if (!live.over && !live.spent && !live.low && !live.dryAt) continue
       // At the reset instant there is no meaningful ratio yet.
-      var stage = live && live.over && !live.spent && !(r >= 0) ? 1 : paceStage(r, rows[i][3])
+      var stage = live.over && !live.spent && !live.low && !(r >= 0) ? 1 : paceStage(r, rows[i][3])
+      if (live.dryAt && stage === 0) stage = 1
       if (!(stage > 0)) continue
       if (!(stage > best.stage || (stage === best.stage && r > best.ratio))) continue
       // The window instance, not a moving target: backOnPaceAt shifts with every
@@ -1202,11 +1209,11 @@ BarWidget {
       var seen = root.paceAck ? root.paceAck[key] : null
       if (seen && Number(seen.stage) >= stage && Number(seen.resets) === resets) continue
       // A pace warning is advisory. Only an exhausted window has to reset.
-      var mult = r >= 0 ? (r >= 10 ? Math.round(r) : r.toFixed(1)) + "x" : "FAST"
-      var word = !live ? mult + " OVER" : live.spent ? "SPENT" : "OVER PACE"
+      var word = live.spent ? "LIMIT HIT" : live.low ? "ALMOST OUT" : "SLOW DOWN"
+      var action = live.spent ? "WAIT" : live.low ? "LOW" : "SLOW"
       best = { text: rows[i][0] + "  " + word,
-               short: word, third: !live || live.spent ? word : "FAST", mult: mult,
-               stage: stage, key: key, resets: resets,
+               short: word, third: action, mult: action,
+               stage: stage, key: key, resets: resets, forecast: !!(live.dryAt && !live.over && !live.low),
                color: stage >= 2 || r > 1.5 ? urgent : Qt.lighter(urgent, 1.35), ratio: r }
     }
     // A hot 5-hour window on any visible plan outranks a week that is merely
@@ -1222,7 +1229,7 @@ BarWidget {
                stage: heat.stage, key: sid + "|session", resets: heat.resetsMs,
                color: urgent, session: true, sessionAgent: sid }
     }
-    if (best.stage === 0) {
+    if (best.stage === 0 || best.forecast) {
       var stopChip = stopClockChip(stopCandidates, now, function(ms) {
         return Qt.formatDateTime(new Date(ms), "h:mm AP").replace(" AM", "A").replace(" PM", "P")
       }, gaugeWarn)
@@ -1250,10 +1257,10 @@ BarWidget {
   // when a provider reports, but the clock never stops: a subscription left
   // alone gets further ahead every second, so elapsed is worked out from the
   // reset and the present, not read from the last collector run. Pure.
-  function paceLive(percent, resetsMs, windowMs, nowMs, wallNowMs) {
+  function paceLive(percent, resetsMs, windowMs, nowMs, wallNowMs, dryAtMs) {
     var p = Number(percent), reset = Number(resetsMs), span = Number(windowMs), now = Number(nowMs)
     var wall = wallNowMs === undefined ? now : Number(wallNowMs)
-    if (typeof percent !== "number" || !isFinite(p) || !isFinite(reset) || !isFinite(span)
+    if (typeof percent !== "number" || !isFinite(p) || !isFinite(reset) || reset > 8640000000000000 || !isFinite(span)
         || !(p >= 0) || !(reset > 0) || !(span > 0) || !(now > 0) || !(wall > 0) || now >= reset || wall >= reset) return null
     p = Math.min(1, p)
     // Usage can be an older sample. The schedule still advances to wall time.
@@ -1264,11 +1271,10 @@ BarWidget {
                 ratio: e > 0 ? p / e : -1,
                 daily: (1 - p) * Math.min(1, 86400000 / left),
                 banked: 0, bankedMs: 0, behind: 0, over: false, comeBackAt: 0, comeBackMs: 0,
-                room: 0, spent: p >= 0.995 }
+                dryAt: p < 1 && dryAtMs > wall && dryAtMs < reset ? Number(dryAtMs) : 0,
+                room: 0, low: p >= 0.995 && p < 1, spent: p >= 1 }
     if (out.spent) {
-      // Decided FIRST. A plan can be spent while still "ahead" of the clock (the
-      // last hour of a week at 99.6%), and leaving the come-back time unset there
-      // printed a date in 1970. Spent only ever comes back at its reset.
+      // Only the provider reset restores an exhausted quota.
       out.behind = Math.max(0, p - e)
       out.over = true
       out.comeBackAt = reset
@@ -1308,7 +1314,7 @@ BarWidget {
   // clock says, and no reading is unknown, never a guess. Pure.
   function paceFlameState(live) {
     if (!live) return "unknown"
-    if (live.spent) return "fire"
+    if (live.spent || live.low || live.dryAt) return "fire"
     var d = live.used - live.elapsed, m = paceMargin(live.elapsed)
     return d > m ? "fire" : d < -m ? "cold" : "steady"
   }
@@ -1445,7 +1451,7 @@ BarWidget {
     // "Use it or lose it" is about the calendar, not the window: 15% of a month
     // is four and a half days, and crying wolf that early gets the chip ignored.
     var LOSE_IT_MS = 72 * 3600000, LOSE_IT_SHARE = 0.15, LOSE_IT_LEFT = 0.10
-    var out = { count: 0, readable: 0, blocked: 0, pick: "", next: "", urgent: false, room: 0, rest: [], ahead: 0 }
+    var out = { count: 0, readable: 0, blocked: 0, risk: "", pick: "", next: "", urgent: false, room: 0, rest: [], ahead: 0 }
     var list = rows || []
     var ok = [], i
     for (i = 0; i < list.length; i++) {
@@ -1455,7 +1461,9 @@ BarWidget {
       if (!r.live || !r.fresh) continue
       out.readable++
       if (r.blocked) out.blocked++
-      if (r.live.over || r.live.spent)
+      // A plan can be ahead overall but running out at its recent rate.
+      if (!r.blocked && (r.live.dryAt || r.live.low) && !out.risk) out.risk = r.id
+      if (r.live.spent || (r.live.over && !r.live.low && !r.live.dryAt && !r.blocked))
         out.rest.push({ id: r.id, comeBackAt: r.live.comeBackAt, spent: r.live.spent, behind: r.live.behind })
       // A snapshot may have been outrun by use nobody measured, so it has to
       // be further ahead before it is worth acting on. And the sub already
@@ -1463,7 +1471,7 @@ BarWidget {
       // blink on and off around the threshold.
       var need = r.minBank > 0 ? r.minBank : MIN_BANK
       if (r.id === previousId) need = need * 0.5
-      if (r.live.spent || r.blocked || !(r.live.banked >= need)) continue
+      if (r.live.spent || r.live.low || r.live.dryAt || r.blocked || !(r.live.banked >= need)) continue
       ok.push(r)
     }
     out.ahead = ok.length
@@ -1522,6 +1530,55 @@ BarWidget {
     if (d > 0) return h > 0 ? d + "d " + h + "h" : d + "d"
     if (h > 0) return m > 0 ? h + "h " + m + "m" : h + "h"
     return m + "m"
+  }
+
+  // The collector rounds the window identifier. Prefer the provider's exact
+  // reset for clocks and calculations, even in the last minute.
+  function resetTime(limit) {
+    if (!limit) return 0
+    var t = Date.parse(String(limit.resetsAt || ""))
+    if (!isFinite(t)) t = Number(limit.pace && limit.pace.resetsMs)
+    return t > 0 && t <= 8640000000000000 ? t : 0
+  }
+
+  function calendarTime(ms, now) {
+    // The same weekday can occur twice within a quota window.
+    return Qt.formatDateTime(new Date(ms), ms - now >= 6 * 86400000 ? "MMM d h:mm AP" : "ddd h:mm AP")
+  }
+
+  function resetText(ms, now, compact) {
+    if (!(ms > 0)) return "Reset time unknown"
+    if (ms <= now) return "Waiting for usage after reset"
+    var left = ms - now
+    return "Resets " + calendarTime(ms, now)
+      + (compact ? "" : " (in " + (left < 60000 ? "<1m" : spanWords(left)) + ")")
+  }
+
+  // The target is a share of the full quota. Round down so following the
+  // displayed rate for the entire remaining window can't overspend it.
+  function targetText(live, compact) {
+    if (!live || live.spent || live.leftMs < 3600000) return ""
+    var daily = live.leftMs >= 86400000
+    var pct = 100 * (daily ? live.daily : (1 - live.used) * 3600000 / live.leftMs)
+    var scale = pct < 0.1 ? 100 : 10
+    var value = Math.floor(pct * scale + 1e-9) / scale
+    return (value > 0 ? String(value) : "<0.01") + "%"
+      + (compact ? (daily ? "/day" : "/hour") : (daily ? " per day" : " per hour"))
+  }
+
+  // This is one schedule, shared by the tooltip and the panel. A break
+  // catches up with the elapsed share. It never replenishes the quota.
+  function usageAdvice(live, now, compact) {
+    if (!live) return ""
+    if (live.spent) return compact ? "Switch plans or wait\nfor the reset." : "Switch plans or wait for the reset."
+    var target = targetText(live, false)
+    var action = target ? (target[0] === "<" ? "Stay below " + target.slice(1)
+      : (live.dryAt ? "Slow to " : "Use up to ") + target) + "."
+      : live.leftMs < 60000 ? "Reset in under a minute." : "Stretch what's left over " + spanWords(live.leftMs) + "."
+    if (live.dryAt) return action + "\n" + (compact ? "Out ~" : "At this rate, out by ") + calendarTime(live.dryAt, now) + "."
+    if (live.low) return action + "\nSave big tasks for later."
+    if (live.over) return action + "\nOr pause for " + spanWords(live.comeBackMs) + (compact ? "." : " to catch up.")
+    return action
   }
 
   function subName(id) {
@@ -1609,7 +1666,7 @@ BarWidget {
       // Full, or filling fast enough to be full inside half an hour: sending
       // someone to a sub that locks them out in ten minutes is not guidance.
       if (full >= 0.9 || (rate > 0 && (1 - full) / rate < 0.5))
-        return Date.parse(String(rows[i].resetsAt || "")) || 1
+        return resetTime(rows[i]) || 1
     }
     return 0
   }
@@ -1647,17 +1704,15 @@ BarWidget {
     if (!session || !(Number(session.percent) >= 0)) return calm
     if (weekLive && weekLive.spent) return calm
     var pace = session.pace || {}
-    var reset = Date.parse(String(session.resetsAt || "")) || Number(pace.resetsMs) || 0
+    var reset = resetTime(session)
     var now = Number(nowMs) || Date.now()
-    var live = paceLive(session.percent, reset, Number(pace.windowMs) || 5 * 3600000, now)
+    var live = paceLive(session.percent, reset, Number(pace.windowMs) || 5 * 3600000, now, now, pace.dryAt)
     if (!live) return calm
-    var dryAt = Number(pace.dryAt) || 0
-    var dry = dryAt > now && dryAt < reset
-    if (!live.spent && !dry) return calm
-    return { hot: true, reason: live.spent ? "spent" : "dry",
-             stage: live.spent ? 4 : live.over ? 2 : 1,
+    if (!live.spent && !live.low && !live.dryAt) return calm
+    return { hot: true, reason: live.spent ? "spent" : live.dryAt ? "dry" : "low",
+             stage: live.spent ? 4 : live.low ? 3 : live.over ? 2 : 1,
              used: live.used, resetsMs: reset,
-             dryAt: dry && !live.spent ? dryAt : 0, spent: live.spent }
+             dryAt: live.dryAt, spent: live.spent }
   }
   // Which warning the strip carries when the week and the 5-hour window both
   // have one. A week that is spent or way over (stage 2 and up) is the wall
@@ -1672,16 +1727,17 @@ BarWidget {
   // already means the week. Once the dry moment has passed and the collector
   // has not re-measured yet, the window is running out now, not "in 1M". Pure.
   function sessionChipWords(heat, nowMs, agentLabel) {
-    if (!heat || !heat.hot) return { text: "", short: "", third: "", mult: "" }
     var now = Number(nowMs) || Date.now()
+    if (!heat || !heat.hot || heat.resetsMs <= now) return { text: "", short: "", third: "", mult: "" }
     var outIn = heat.dryAt - now
     var prefix = String(agentLabel || "CLAUDE").toUpperCase()
-    var word = heat.reason === "spent" ? "SPENT, BACK " + spanShort(heat.resetsMs - now)
-      : outIn > 0 ? "OUT IN " + spanShort(outIn) : "RUNNING OUT"
-    var brief = heat.reason === "spent" ? "BACK " + spanShort(heat.resetsMs - now)
-      : outIn > 0 ? "OUT " + spanShort(outIn) : "OUT NOW"
+    var until = heat.resetsMs - now < 60000 ? "<1M" : spanWords(heat.resetsMs - now).toUpperCase()
+    var word = heat.reason === "spent" ? "RESETS IN " + until
+      : outIn > 0 ? "OUT IN ~" + spanShort(outIn) : "ALMOST OUT"
+    var brief = heat.reason === "spent" ? "RESET " + until
+      : outIn > 0 ? "OUT ~" + spanShort(outIn) : "LOW"
     return { text: prefix + " 5-HOUR  " + word, short: "5H " + brief,
-             third: "5H " + (heat.reason === "spent" ? "SPENT" : Math.round(heat.used * 100) + "%"),
+             third: "5H " + (heat.reason === "spent" ? "WAIT" : quotaShare(heat.used, false)),
              mult: "5H" }
   }
   // The Claude card's 5-hour row, longest first, so a narrow card can take the
@@ -1692,13 +1748,20 @@ BarWidget {
   // countdown runs from nowMs. Pure, so it is tested.
   function sessionRowWords(heat, nowMs, clock) {
     if (!heat || !heat.hot) return []
-    var left = heat.resetsMs - (Number(nowMs) || Date.now())
-    var out = heat.dryAt > 0 ? "out " + clock(heat.dryAt) : ""
+    var now = Number(nowMs) || Date.now()
+    var left = heat.resetsMs - now
+    if (left <= 0) return []
+    var out = heat.dryAt > now ? "out ~" + clock(heat.dryAt) : ""
     var lead = out !== "" ? out + "  ·  " : ""
     var forms = [lead + "resets " + clock(heat.resetsMs) + "  ·  in " + clockSpan(left),
                  lead + "resets in " + clockSpan(left),
                  lead + "resets in " + spanWords(left)]
-    if (out !== "") forms.push(out)
+    if (out !== "") {
+      forms.push(out + " · reset in " + spanWords(left))
+      forms.push("out ~" + spanShort(heat.dryAt - now).toLowerCase() + " · reset in " + spanWords(left), out)
+    } else {
+      forms.splice(1, 0, "resets " + clock(heat.resetsMs))
+    }
     return forms
   }
   // Rank multiple providers' hot 5-hour windows: spent (4) > dry+over (2) >
@@ -1771,9 +1834,8 @@ BarWidget {
   function liveFor(id, nowMs) {
     var limit = primaryLimit(id)
     if (!limitUsable(id, limit) || !limit.pace) return null
-    var reset = Date.parse(String(limit.resetsAt || "")) || Number(limit.pace.resetsMs)
     var wall = Number(nowMs) || Date.now()
-    return paceLive(limit.percent, reset, limit.pace.windowMs, standingAt(id, wall), wall)
+    return paceLive(limit.percent, resetTime(limit), limit.pace.windowMs, standingAt(id, wall), wall, limit.pace.dryAt)
   }
   function windowWord(limit) {
     var label = String((limit && limit.label) || "")
@@ -1790,11 +1852,10 @@ BarWidget {
     for (var i = 0; i < ids.length; i++) {
       var id = ids[i]
       if (!subMeta(id).present || !focusOk(id)) continue
-      // A snapshot cannot be re-measured, so it has to be further ahead before it
-      // is worth acting on, and further still once it has been used since.
-      rows.push({ id: id, live: liveFor(id, now), fresh: true,
+      // Once activity overtakes the snapshot, its remaining allowance is unknown.
+      rows.push({ id: id, live: liveFor(id, now), fresh: !snapshotOutrun(id),
                   blocked: guideBlocked(id, sessionBlock(id) > 0, sessionHeatFor(id, now)),
-                  minBank: !isSnapshot(id) ? 0 : snapshotOutrun(id) ? 0.25 : 0.10 })
+                  minBank: isSnapshot(id) ? 0.10 : 0 })
     }
     guidance = guidePick(rows, guidance ? guidance.pick : "")
   }
@@ -1807,7 +1868,7 @@ BarWidget {
     var owner = heat && heat.agent ? heat.agent : "claude"
     return !!sessionBlocked || (!!(heat && heat.hot) && id === owner)
   }
-  Timer { interval: 30000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.refreshGuidance() }
+  Timer { interval: root.opened ? 1000 : 30000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.refreshGuidance() }
   Connections {
     target: root.svc
     ignoreUnknownSignals: true
@@ -1824,10 +1885,11 @@ BarWidget {
     // what they are using.
     if (g.pick !== "" && pickBurning()) return "Keep using " + subName(g.pick)
     if (g.pick !== "") return "Use " + subName(g.pick) + (g.urgent ? " now" : " next")
-    if (g.rest.length > 0) return "Above pace"
-    if (g.blocked > 0) return "Session limit near"
-    if (g.readable < g.count) return "Partial readings"
-    return "Everything is on pace"
+    if (g.risk) return "Slow down on " + subName(g.risk)
+    if (g.rest.length > 0) return g.rest[0].spent ? "Limit reached" : "How to make it last"
+    if (g.blocked > 0) return "Check 5-hour limits"
+    if (g.readable < g.count) return "Usage incomplete"
+    return "On track"
   }
   function pickBurning() { return guidance && guidance.pick !== "" && subBurning(guidance.pick) }
   function guideReason(nowMs) {
@@ -1837,47 +1899,33 @@ BarWidget {
     if (g.pick !== "") {
       var live = liveFor(g.pick, now)
       if (!live) return ""
-      var word = windowWord(primaryLimit(g.pick))
-      var pct = Math.round(live.banked * 100) + "%"
-      if (g.urgent)
-        return "use it or lose it: it resets in " + spanWords(live.leftMs) + " with "
-          + Math.round((1 - live.used) * 100) + "% of its " + word + " unspent"
       var asOf = asOfText(g.pick)
-      return pct + " of its " + word + " is banked, about " + spanWords(live.bankedMs)
-        + " ahead  ·  resets in " + spanWords(live.leftMs)
-        + (asOf !== "" ? "  ·  " + asOf : "")
+      return quotaShare(live.used, true) + " left" + (asOf !== "" ? "  ·  " + asOf : "")
+        + "  ·  " + resetText(live.resetsMs, now, false)
     }
+    if (g.risk) return usageAdvice(liveFor(g.risk, now), now, false).replace("\n", " ")
     if (g.rest.length > 0) {
       var first = g.rest[0]
       var restLive = liveFor(first.id, now)
-      var at = restLive && restLive.comeBackAt > now ? restLive.comeBackAt : first.comeBackAt
-      if (at > now) {
-        return subName(first.id) + (first.spent ? " resets " : " reaches even pace if idle by ") + Qt.formatDateTime(new Date(at), "ddd h:mm AP")
-          + " (in " + spanWords(at - now) + ")"
-      }
-      return subName(first.id) + " is nearly back on pace"
+      if (!restLive) return "Waiting for updated usage."
+      if (restLive.spent)
+        return subName(first.id) + " resets " + calendarTime(restLive.resetsMs, now) + ". Switch plans or wait."
+      return subName(first.id) + "  ·  " + usageAdvice(restLive, now, false).replace("\n", " ")
     }
-    if (g.blocked > 0) return "Check the short windows before switching plans."
-    if (g.readable < g.count) return "Waiting for current limits before comparing all plans."
-    return "No plan needs a change of pace."
+    if (g.blocked > 0) return "A 5-hour limit can stop you even with weekly quota left."
+    if (g.readable < g.count) return "Check missing limits with your provider."
+    return "Follow each plan's target to make its remaining quota last until reset."
   }
-  // One line for one subscription: banked when ahead, a way back when behind.
-  // Never both, and never "banked" on a sub that is behind.
   function standingText(id, nowMs, bare) {
     var now = Number(nowMs) || Date.now()
     var live = liveFor(id, now)
-    if (!live) return ""
-    if (live.spent) return "spent  ·  back at the reset in " + spanWords(live.comeBackMs)
-    if (live.over)
-      return Math.round(live.used * 100) + "% used vs " + (live.elapsed * 100).toFixed(1) + "% elapsed"
-        + (live.leftMs >= 86400000 ? "  ·  " + (live.daily * 100).toFixed(1) + "%/day left" : "")
-        + "\neven pace in " + spanWords(live.comeBackMs) + " if idle ("
-        + Qt.formatDateTime(new Date(live.comeBackAt), "ddd h:mm AP") + ")"
-        + (bare !== true && asOfText(id) !== "" ? "  ·  " + asOfText(id) : "")
-    if (live.banked >= 0.01)
-      return Math.round(live.banked * 100) + "% banked, about " + spanWords(live.bankedMs) + " ahead"
-        + (bare !== true && asOfText(id) !== "" ? "  ·  " + asOfText(id) : "")
-    return snapshotOutrun(id) ? "pace uncertain  ·  " + asOfText(id) : "on pace"
+    if (!live) {
+      var limit = primaryLimit(id)
+      return limitUsable(id, limit) ? resetText(resetTime(limit), now, false) : ""
+    }
+    var asOf = bare ? "" : asOfText(id)
+    var note = snapshotOutrun(id) && !live.spent ? "Usage changed. Check your provider's latest reading." : usageAdvice(live, now, false)
+    return resetText(live.resetsMs, now, false) + "\n" + note + (asOf ? "  ·  " + asOf : "")
   }
 
   // The chip on the strip when there is no warning to show: the sub to use.

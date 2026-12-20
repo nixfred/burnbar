@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.1.1 (2026-12-19)
+
+- Cards and tooltips show the local quota reset time, time remaining and
+  how much of the full quota to use per day or hour. Suggested breaks are
+  optional. Five-hour warnings distinguish predicted runout from reset.
+- Targets round down so following them through reset stays within budget.
+  A plan at 99.6% used now shows **ALMOST OUT**. Only a fully used quota
+  shows **LIMIT HIT**.
+- Plans likely to run out early no longer get recommended based on their
+  weekly average. Usage after a snapshot suppresses stale recommendations.
+- Missing reset times keep the measured percentage visible without a guessed
+  target or an empty graph. Compact cards preserve the reset time.
+
 ## 3.1.0 (2026-12-17)
 
 - Budget cards lead with remaining quota and a sustainable daily or hourly

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "nixfred.burnbar",
   "name": "Burn Bar",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "author": "nixfred",
   "license": "MIT",
   "description": "Flight-deck thermal heat map and zero-scroll budget cockpit for the AIs this machine actually uses (Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs, and shared Ollama boxes), with live budget pacing, quota gauges, pace flames, and offload telemetry.",
@@ -98,7 +98,7 @@
         "label": "Card headline",
         "options": ["budget", "tokens"],
         "defaultValue": "budget",
-        "description": "What each subscription card leads with: remaining budget and sustainable pace, or raw tokens burned."
+        "description": "Budget shows how much quota is left, when it resets and how much to use per day or hour. Tokens shows recent activity first."
       },
       {
         "key": "laneOrder",
@@ -113,20 +113,20 @@
         "label": "Card glow",
         "options": ["pace", "burn", "spent", "stop", "off"],
         "defaultValue": "pace",
-        "description": "What makes a subscription card glow: burning over pace, burning right now, how much of the budget is spent, time to stop for the day, or never."
+        "description": "Highlight plans running low, current activity, quota already used or a suggested pause. A pause helps stretch your quota until reset."
       },
       {
         "key": "advice",
         "type": "boolean",
         "label": "Suggest a subscription to use",
-        "description": "With two or more subscriptions, a chip on the strip names the one with the most banked budget whenever nothing is over pace. The local GPU is never suggested.",
+        "description": "When you have multiple plans, suggest one with room to spare until reset. Plans likely to run out early are excluded.",
         "defaultValue": true
       },
       {
         "key": "showSession",
         "type": "boolean",
         "label": "Show 5-hour session windows",
-        "description": "Off by default: Claude's 5-hour window still appears on its card and the strip whenever it is the one about to run out. On lists every 5-hour window all the time.",
+        "description": "Show each 5-hour quota and its own reset time. Even when off, Burn Bar warns you when a 5-hour quota is running out.",
         "defaultValue": false
       },
       {

@@ -321,3 +321,17 @@ test('a hot 5-hour window keeps Claude out of the advice, so the strip never war
   assert.equal(ctx.guideBlocked('codex', true, calm), true);
   assert.equal(ctx.guideBlocked('claude', false, null), false);
 });
+
+test('the next hour checks session burn, preferring a verified live reading', () => {
+  vm.runInContext(extract('hourSafe'), ctx);
+  const session = {percent:0.92, resetsAt:new Date(NOW+2*HOUR).toISOString(), pace:{ratePerHour:0.10}};
+  assert.equal(ctx.hourSafe(session, NOW), false);
+  session.resetsAt = new Date(NOW+HOUR/2).toISOString();
+  assert.equal(ctx.hourSafe(session, NOW), true);
+  const a = row('codex', 0.1, 0.7), b = row('grok', 0.04, 0.9);
+  b.snapshot = true;
+  assert.equal(ctx.guidePick([a,b], 'grok').pick, 'codex');
+  a.hourSafe = false;
+  b.fresh = false;
+  assert.equal(ctx.guidePick([a,b], 'codex').pick, '');
+});

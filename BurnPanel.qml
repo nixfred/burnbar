@@ -21,7 +21,7 @@ Panel {
   required property var widget
   readonly property var svc: widget.svc
 
-  // The panel shows the cockpit, or SETUP. One KeyboardPanel, two contents: a
+  // Cockpit, History and Setup share one KeyboardPanel. A
   // second panel for the same owner would fight this one for focus.
   property string mode: "cockpit"
 
@@ -211,7 +211,8 @@ Panel {
     if (t <= 0) return "never"
     var s = Math.max(0, (Date.now() - t) / 1000)
     if (s < 60) return Math.round(s) + "s ago"
-    if (s < 3600) return Math.round(s / 60) + "m ago"
+    if (s < 3600) return Math.floor(s / 60) + "m ago"
+    if (s >= 86400) return Math.floor(s / 86400) + "d ago"
     return (s / 3600).toFixed(1) + "h ago"
   }
 
@@ -255,8 +256,8 @@ Panel {
     if (panel.cardsWrapped || live.spent || live.low) return { text: text, urgent: urgent }
     var stop = Number(p.stopAtMs)
     if (stop > now && stop < live.resetsMs && live.leftMs >= 86400000)
-      text += "\nDaily share runs out " + panel.widget.calendarTime(stop, now) + "."
-    else if (p.overDaily === true) text += "\nYou've passed today's target."
+      text += "\nDaily target reached around " + panel.widget.calendarTime(stop, now) + "."
+    else if (p.overDaily === true) text += "\nPast today's target. Quota still available."
     else if (!urgent && Number(p.ratePerHour) > 0.00005 && p.projected >= 0 && p.projected <= 1)
       text += "\nAt this rate, about " + panel.widget.quotaShare(p.projected, true) + " left at reset."
     return { text: text, urgent: urgent }
@@ -347,6 +348,9 @@ Panel {
   function limitNote(updatedAt, status, help, live, info, agent) {
     void panel.tick
     if (!svc) return { text: "", urgent: false }
+    if (agent === "zcode") return {text: "", urgent: false}
+    if (svc.delayed && svc.delayed.indexOf(agent) >= 0)
+      return {text: "Collection delayed. Retrying automatically.", urgent: true}
     var usesOmarchyUpdater = agent === "claude" || agent === "codex" || agent === "agy"
     var stale = svc.limitsStale(updatedAt, live)
     var aged = svc.limitsSnapshotAged(updatedAt, live)
@@ -354,6 +358,7 @@ Panel {
       && !(svc.limitsRefreshUnavailable && live && usesOmarchyUpdater)
     if (quiet) return { text: "", urgent: false }
     var parts = []
+    if (stale && agent === "grok") parts.push("Open Grok to refresh usage")
     if (status !== "") parts.push(status)
     // Only when a figure is actually withheld: the remedy is noise otherwise.
     if (status !== "" && info !== true && String(help || "") !== "") parts.push(help)
@@ -1085,7 +1090,7 @@ Panel {
     void panel.tick
     if (!limit || !panel.svc) return true
     if (panel.svc.limitsStale(sv(a, "LimitsMeasuredAt", 0), sv(a, "LimitsLive", true))) return true
-    if (panel.svc.limitExpired(limit)) return true
+    if (panel.svc.limitExpired(limit) || panel.widget.snapshotOutrun(a)) return true
     return typeof limit.percent !== "number" || !isFinite(limit.percent) || limit.percent < 0
   }
   function windowShort(label) {
@@ -1815,26 +1820,25 @@ Panel {
           Layout.minimumWidth: 0
         }
         Caption { text: card.tier !== "" ? card.tier + " plan" : ""; visible: card.tier !== ""; Layout.minimumWidth: 0 }
-        Caption {
-          visible: card.account !== "" && panel.cardsWrapped
-          Layout.fillWidth: true
-          Layout.minimumWidth: 0
-          text: card.account
-          elide: Text.ElideMiddle
-        }
-        Item { visible: !(card.account !== "" && panel.cardsWrapped); Layout.fillWidth: true }
+        Item { Layout.fillWidth: true }
         Pill { text: card.isPick ? (panel.guidance.urgent ? "USE NOW" : "PICK") : card.verdict.word
                tone: card.isPick ? card.accent : card.verdict.color }
       }
 
       // ── who is signed in ───────────────────────────────────────────────
-      // One dim line under the name. Middle-elided so a long address keeps its
-      // domain, which is the part that tells two accounts apart.
-      Caption {
-        visible: card.account !== "" && !panel.cardsWrapped
+      RowLayout {
+        visible: card.agent !== "hex" && card.agent !== "zcode"
         Layout.fillWidth: true
-        text: card.account
-        elide: Text.ElideMiddle
+        Caption {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          text: card.account
+          elide: Text.ElideMiddle
+        }
+        Caption {
+          text: { void panel.tick; return panel.widget.readingLabel(card.agent, Date.now()) }
+          color: card.primaryUnknown ? panel.caution : panel.dim
+        }
       }
 
       // Show the runout and reset together even when all sessions are listed.
@@ -2072,6 +2076,23 @@ Panel {
             elide: Text.ElideRight
             Layout.minimumWidth: 0
           }
+        }
+      }
+
+      RowLayout {
+        visible: !!card.pace && card.pace.todayAllowance >= 0 && !card.uncertain && !card.live.spent
+        Layout.fillWidth: true
+        spacing: Style.space(4)
+        Caption { text: "Today"; font.bold: true }
+        Body {
+          Layout.fillWidth: true
+          horizontalAlignment: Text.AlignHCenter
+          text: card.pace ? panel.shareText(card.pace.todayUsed) + " of " + panel.shareText(card.pace.todayAllowance) : ""
+        }
+        Body {
+          text: card.pace ? panel.shareText(card.pace.todayRemaining || 0) + " left" : ""
+          color: card.pace && card.pace.overDaily ? panel.caution : card.accent
+          font.bold: true
         }
       }
 
@@ -2505,6 +2526,120 @@ Panel {
     }
   }
 
+  // Observed usage is a share of the full quota. Ratios are relative to
+  // the even allowance during the measured time, never to missing hours.
+  function periodSummary(pair, days) {
+    var current = pair && pair[0], prior = pair && pair[1]
+    if (!current || current.used < 0 || !(current.hours > 0))
+      return {value: "No data", comparison: "No readings", coverage: "", valid: false}
+    var coverage = Math.min(100, Math.floor(100 * current.hours / (24 * days)))
+    var comparable = coverage >= 80 && prior && prior.used >= 0 && prior.hours >= 0.8 * 24 * days
+    var diff = comparable ? 100 * (current.used - prior.used) : 0
+    return {value: panel.shareText(current.used), valid: true,
+      comparison: comparable ? (diff > 0.049 ? "+" : "") + (Math.abs(diff) < 0.05 ? 0 : diff).toFixed(1) + " pts"
+                             : "Partial history",
+      coverage: coverage < 1 ? "<1% coverage" : coverage + "% coverage"}
+  }
+
+  function utilization(pair, span) {
+    var period = pair && pair[0]
+    if (!period || !(span >= 86400000) || !(period.used >= 0) || period.hours < 576)
+      return {ratio: -1, note: "Need 80% coverage"}
+    var ratio = period.used * span / (period.hours * 3600000)
+    return {ratio: ratio, note: ratio < 0.5 ? "Light use" : ratio > 1.05 ? "Above pace" : "Within budget"}
+  }
+
+  readonly property real trendWidth: Math.max(0, (historyContent.width - 2 * Style.space(12)
+    - 5 * Style.space(16) - Style.space(190) - Style.space(170) - Style.space(194)) / 3)
+
+  component TrendCell: ColumnLayout {
+    id: trend
+    required property var period
+    required property int days
+    readonly property var summary: panel.periodSummary(period, days)
+    anchors.verticalCenter: parent.verticalCenter
+    width: panel.trendWidth
+    spacing: Style.space(2)
+    Body {
+      text: trend.summary.value
+      font.pixelSize: Style.font.body
+      font.bold: true
+      color: trend.summary.valid ? panel.foreground : panel.dim
+    }
+    Caption { text: trend.summary.comparison }
+    Caption { text: trend.summary.coverage; visible: text !== "" }
+  }
+
+  component HistoryRow: Rectangle {
+    id: hist
+    required property string agent
+    readonly property var main: panel.widget.primaryLimit(agent)
+    readonly property var series: panel.svc && panel.svc.comparisons && main
+      ? (panel.svc.comparisons[agent + "|" + main.label] || []) : []
+    readonly property var live: {
+      void panel.tick
+      return panel.windowUnknown(agent, main) ? null : panel.widget.liveFor(agent, Date.now())
+    }
+    readonly property var value: panel.utilization(series[2],
+      main && main.pace ? main.pace.fullWindowMs || main.pace.windowMs : 0)
+    Layout.fillWidth: true
+    implicitHeight: Style.space(84)
+    color: historyHover.hovered ? panel.faint : panel.surface
+    HoverHandler { id: historyHover }
+    Row {
+      anchors.fill: parent
+      anchors.margins: Style.space(12)
+      spacing: Style.space(16)
+      ColumnLayout {
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(190)
+        spacing: Style.space(3)
+        Body { text: panel.agentName(hist.agent); font.pixelSize: Style.font.title; font.bold: true; color: panel.agentHot(hist.agent) }
+        Caption { text: { void panel.tick; return panel.widget.readingLabel(hist.agent, Date.now()) } }
+      }
+      ColumnLayout {
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(170)
+        spacing: Style.space(3)
+        Body {
+          text: hist.live ? panel.widget.quotaShare(hist.live.used, true) + " left" : "Unavailable"
+          font.bold: true
+          font.pixelSize: Style.font.body
+        }
+        Caption {
+          text: hist.live ? (hist.live.spent ? "Limit reached" : panel.allowanceText(hist.live) || "Reset soon")
+            : hist.main ? "Check provider" : "No quota reported"
+        }
+      }
+      TrendCell { period: hist.series[0]; days: 1 }
+      TrendCell { period: hist.series[1]; days: 7 }
+      TrendCell { period: hist.series[2]; days: 30 }
+      ColumnLayout {
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(194)
+        spacing: Style.space(5)
+        Body {
+          text: hist.value.ratio < 0 ? "Insufficient history" : panel.shareText(hist.value.ratio) + " of pace"
+          font.bold: true
+          color: hist.value.ratio > 1.05 ? panel.caution : panel.foreground
+        }
+        Rectangle {
+          Layout.fillWidth: true
+          implicitHeight: Style.space(5)
+          radius: height / 2
+          color: panel.faint
+          Rectangle {
+            height: parent.height
+            radius: height / 2
+            width: parent.width * Math.max(0, Math.min(1, hist.value.ratio))
+            color: hist.value.ratio > 1.05 ? panel.caution : panel.agentHot(hist.agent)
+          }
+        }
+        Caption { text: hist.value.note }
+      }
+    }
+  }
+
   KeyboardPanel {
     id: kpanel
     anchorItem: panel.widget.anchorItem
@@ -2540,13 +2675,14 @@ Panel {
     // was still down, so Hyprland focused the terminal with Esc in the
     // keyboard-enter pressed set and then delivered the release to it.
     WlrLayershell.keyboardFocus: panel.opened ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-    contentWidth: panel.mode === "setup"
+    contentWidth: panel.mode === "setup" || panel.mode === "history"
       ? fittedContentWidth(Style.space(1180))
       : fittedContentWidth(panel.panelWidth)
     // Never a Flickable in here: the cap is the screen, and everything below
     // is sized to fit inside it.
     contentHeight: panel.mode === "setup"
       ? fittedContentHeight(setupContent.implicitHeight, Style.space(700))
+      : panel.mode === "history" ? fittedContentHeight(historyContent.implicitHeight, Style.space(820))
       : fittedContentHeight(content.implicitHeight, Style.space(960))
 
     PanelKeyCatcher {
@@ -2580,6 +2716,7 @@ Panel {
       onTabRequested: direction => panel.switchPanel(direction)
       onTextKey: function(text) {
         if (text === "r" || text === "R") panel.refreshAll()
+        if (text === "h" || text === "H") panel.mode = panel.mode === "history" ? "cockpit" : "history"
       }
 
       // ── SETUP ───────────────────────────────────────────────────────────
@@ -2919,6 +3056,63 @@ Panel {
       }
 
       ColumnLayout {
+        id: historyContent
+        visible: panel.mode === "history"
+        width: parent.width
+        spacing: Style.space(6)
+        RowLayout {
+          Layout.fillWidth: true
+          Layout.bottomMargin: Style.space(12)
+          Body { text: "Subscription history"; font.pixelSize: Style.font.title; font.bold: true }
+          Item { Layout.fillWidth: true }
+          Caption {
+            text: !panel.svc || !panel.svc.peerSync ? "Local readings" : panel.svc.peerSync.online
+              ? "Private sync · connected" : "Private sync · offline"
+          }
+          Button { text: "Back to Burn Bar"; onClicked: panel.mode = "cockpit" }
+        }
+        RowLayout {
+          Layout.fillWidth: true
+          Layout.leftMargin: Style.space(12)
+          Layout.rightMargin: Style.space(12)
+          spacing: Style.space(16)
+          Caption { text: "SUBSCRIPTION"; font.bold: true; Layout.preferredWidth: Style.space(190) }
+          Caption { text: "NOW"; font.bold: true; Layout.preferredWidth: Style.space(170) }
+          Repeater {
+            model: ["YESTERDAY", "LAST 7 DAYS", "LAST 30 DAYS"]
+            delegate: Caption {
+              required property string modelData
+              Layout.fillWidth: true
+              Layout.preferredWidth: 1
+              Layout.minimumWidth: 0
+              text: modelData
+              font.bold: true
+            }
+          }
+          Caption { text: "30-DAY UTILIZATION"; font.bold: true; Layout.preferredWidth: Style.space(194) }
+        }
+        Repeater {
+          model: panel.widget.visibleSubs
+          delegate: HistoryRow {
+            required property string modelData
+            agent: modelData
+          }
+        }
+        Body {
+          visible: panel.widget.visibleSubs.length === 0
+          text: "Show a subscription in Setup to see usage here."
+          Layout.margins: Style.space(18)
+        }
+        Body {
+          Layout.topMargin: Style.space(10)
+          text: "Usage adds up across resets. Changes compare completed days with the preceding period in percentage points."
+        }
+        Caption {
+          text: "Coverage is time observed. Utilization compares usage with even pace during those hours. Light use means below 50% of pace."
+        }
+      }
+
+      ColumnLayout {
         id: content
         visible: panel.mode === "cockpit"
         width: parent.width
@@ -3005,6 +3199,10 @@ Panel {
               Button {
                 text: panel.heroMode === "budget" ? "Show tokens" : "Show budget"
                 onClicked: panel.widget.setHeroMode(panel.heroMode === "budget" ? "tokens" : "budget")
+              }
+              Button {
+                text: "History"
+                onClicked: panel.mode = "history"
               }
               Button {
                 text: "Setup"

@@ -229,7 +229,11 @@ class GiftResetTests(unittest.TestCase):
         gift = NOW - 2 * HOUR
         p, _ = self.pace([(NOW - 3 * DAY, 0.40), (gift - 60_000, 0.53), (gift, 0.0)], 0.11, left=3 * DAY)
         self.assertAlmostEqual(p["todayUsed"], 0.11)
-        self.assertGreater(p["todayAllowance"], 0.3)
+        tomorrow = datetime.datetime.combine(datetime.date.fromtimestamp(NOW / 1000)
+                                             + datetime.timedelta(days=1), datetime.time())
+        share = (tomorrow.timestamp() * 1000 - gift) / p["windowMs"]
+        self.assertAlmostEqual(p["todayAllowance"], share)
+        self.assertAlmostEqual(p["todayRemaining"], max(0, share - 0.11))
 
 
 class BurndownSeriesTests(unittest.TestCase):

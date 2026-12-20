@@ -1,8 +1,8 @@
-# Burn Bar 3.1
+# Burn Bar 3.2
 
-[![Version](https://img.shields.io/badge/version-3.1.1-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.2.0-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Omarchy-Shell%20Plugin-ff7a18?style=flat-square&labelColor=0b111d)](manifest.json)
-[![Tests](https://img.shields.io/badge/tests-456%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
+[![Tests](https://img.shields.io/badge/tests-462%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
 [![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square&labelColor=0b111d)](LICENSE)
 
 Burn Bar puts AI subscription usage, token activity and local compute in the
@@ -12,7 +12,29 @@ and shared Ollama servers.
 
 ![Five sample plans showing local reset times, daily targets and what to do when a quota runs low](docs/img/budget-311.png)
 
-## What's new in 3.1
+## What's new in 3.2
+
+- **Today** shows the percentage used, the target and the amount still
+  available until local midnight or reset, whichever comes first. The target
+  uses the quota available at midnight. A fresh reset starts a shorter day.
+  If the baseline is missing the row stays hidden. The daily rate above it
+  looks forward from now, so the two figures can differ.
+- **History** (H) compares yesterday, the last 7 days and the last 30 days
+  with the preceding periods. These are completed local days. Changes are in
+  percentage points. A weekly quota can add up to more than 100% in a month.
+- **Utilization** shows what fraction of the even allowance you used during
+  measured hours. Below 50% of pace counts as light use. Gaps longer than 30
+  minutes are excluded. A comparison needs 80% coverage in both periods,
+  and a utilization verdict needs 80% of the last 30 days.
+- **Reading age** appears next to each account. Snapshots expire for advice
+  after 15 minutes. The next-hour suggestion checks weekly and five-hour
+  headroom and favors live measurements. A delayed provider retries separately.
+- **Private sync** is optional. The two machines exchange quota readings for
+  identifiable matching accounts and current windows over SSH.
+
+![History with example subscriptions and percentage comparisons](docs/img/history-32.png)
+
+## Budget and display
 
 - **Budget comes first.** Each measured plan shows its remaining percentage,
   sustainable daily share and a comparison of quota used with time elapsed.
@@ -23,7 +45,7 @@ and shared Ollama servers.
   a possible early runout and an optional break. **LIMIT HIT** means the
   provider reports that you've used the full quota.
 
-The 3.1 budget and setup screenshots are Qt renders with sample accounts and
+The budget, history and setup screenshots are Qt renders with sample accounts and
 usage. The architecture and feature illustrations below are from 3.0.
 
 ## System Architecture
@@ -242,15 +264,15 @@ month, for Kimi):
 
 | Flame | Means |
 |---|---|
-| Red, on fire | Above the margin, almost out, at the limit or projected to run out early |
-| Green, steady burn | On pace: within the margin either side |
-| Blue, gone cold | More in the bank than the time left can use: more than the margin below |
+| Red, on fire | Above pace, almost out, at the limit or projected to run out early |
+| Green, steady burn | On track according to the card |
+| Blue, gone cold | Under budget by at least one percentage point |
 | Dashed grey | Not measured: no limit reading, or one too old to trust. Never guessed |
 | Grey, struck through | The collector failed. Not red, because red now means on fire |
 
-The margin is 15% of the even spend still ahead: fifteen points of the plan
-just after a reset, closing to nothing at the rollover, because the nearer the
-deadline the less time is left to correct.
+The flame and card use the same verdict. Slowing down is suggested when
+usage exceeds even pace by more than one percentage point and exceeds
+105% of that pace. Near-empty and projected early runout warnings take priority.
 
 Size is how hard a subscription is burning right now: its newest heat cell, with
 the one before it fading out across the current bucket so a busy flame does not
@@ -577,7 +599,29 @@ Version 1.0 shipped its collector on bun and rendered nothing on a stock
 install, silently. That is why 1.1 exists.
 
 If the collector cannot run, the strip turns solid red and the tooltip says why.
-A wedged run is killed by a 75-second watchdog. It never fails silently.
+The service uses `--independent` to collect each source with a four-second
+deadline. The controller publishes the completed results, flags delayed
+sources and retries them on the next tick. A 75-second watchdog protects the
+controller itself. The original percentage log remains authoritative. A
+local SQLite index reads appended samples, rebuilds after log replacement
+and prunes old data on a daily pass. History is kept for 63 days.
+
+## Optional private quota sync
+
+On each trusted machine, put a private `peer.json` in the Burn Bar state
+directory (`$XDG_STATE_HOME/omarchy/burnbar` or
+`~/.local/state/omarchy/burnbar`). Use mode 0600. Set `host` to the other
+machine's existing SSH alias and `key` to the same randomly generated
+32-byte value in lowercase hexadecimal on both machines. Keep that value
+private. Removing the configuration from both ends disables sharing.
+
+Once per minute Burn Bar reads the other machine's small export over SSH.
+An import needs a newer live measurement no more than 15 minutes old, a
+matching account and plan, the same set of quota labels, and resets within
+one minute. Codex and Claude also require matching workspace identifiers.
+An unidentifiable account, a snapshot, or an incompatible reset stays local.
+Only the quota reading changes. Token activity, account names and transcripts
+stay on the machine where they were recorded. See [Security](SECURITY.md).
 
 ## Privacy
 
@@ -590,7 +634,7 @@ HTTP to `ollamaUrl` (default `http://127.0.0.1:11434`) and `ssh` to `localHost`
 when a compute GPU was detected and `localHost` is another machine; HTTPS to
 Kimi's API (`/me` and `/usages`) when `KIMI_API_KEY` is set; and HTTP to
 `hexUrl` (`/api/ps`, `/api/tags`, `/api/version`, `/_meter/usage`) when
-`hexUrl` is set. The meter on an Ollama box logs one line per request: path,
+`hexUrl` is set. Optional private sync uses SSH to the paired machine. The meter on an Ollama box logs one line per request: path,
 model, status, two token counts, latency and client address, never prompts or
 replies.
 
@@ -600,8 +644,8 @@ usage record each tool already keeps: the `oauthAccount` block of
 `~/.claude.json`, the ChatGPT identity in `~/.codex/auth.json`,
 `$GROK_HOME/auth.json`, `~/.local/state/omarchy/agents/usage/agy.json`, and the
 owner of the Kimi key that Kimi's own `/me` call returns. Those login files also
-hold the tokens that grant access; Burn Bar takes the one display field and
-drops the rest, and the tests fail if any token reaches its output. The
+hold the tokens that grant access; Burn Bar reads account labels and binds private sync to workspace IDs
+without sending those IDs, and the tests fail if any token reaches its output. The
 **Account names** switch in SETUP hides it. It shows the default config of each
 tool, not a profile chosen with an environment variable.
 
@@ -668,7 +712,7 @@ shrink loop or crowds right-edge icons.
 ./tests/test.sh
 ```
 
-The test suite covers 322 Python tests and 134 Node tests, plus an end-to-end
+The test suite covers 326 Python tests and 136 Node tests, plus an end-to-end
 synthetic fixture under a pinned clock. The layout tests exercise all 720
 subscription orders and 256 combinations of visibility, gauges and local compute.
 
@@ -694,7 +738,7 @@ subscription orders and 256 combinations of visibility, gauges and local compute
 
 ## Changes
 
-See [CHANGELOG.md](CHANGELOG.md). The running version (`3.1.1`) is printed at
+See [CHANGELOG.md](CHANGELOG.md). The running version (`3.2.0`) is printed at
 the foot of the cockpit and in SETUP, read live from [manifest.json](manifest.json).
 
 ## Credits

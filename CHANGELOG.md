@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.2.0 (2026-12-19)
+
+Release milestone `milestone/burnbar-insights-2026-12-19`.
+
+- History compares the previous 1, 7 and 30 completed days with preceding
+  periods. Coverage and utilization make gaps and light use visible.
+- Today separates used, target and remaining quota through local midnight.
+- The bar and cards share a pace verdict. Stale readings lose their vote in
+  next-hour advice. The recommended plan shows its reset and reading age.
+- The service isolates slow providers and indexes the percentage log
+  incrementally. Existing display settings and subscription order carry over.
+- Optional private peer sync accepts fresh measurements for matching accounts
+  and reset windows. Activity and login data stay local.
+
 ## 3.1.1 (2026-12-19)
 
 - Cards and tooltips show the local quota reset time, time remaining and

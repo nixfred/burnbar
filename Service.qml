@@ -224,6 +224,9 @@ Item {
   property real hexBoxAt: 0
   property var hexBoxLoaded: []
   property real generatedAt: 0
+  property var comparisons: ({})
+  property var delayed: []
+  property var peerSync: null
   // real, not int: windowMinutes / bars is fractional for most settings
   // (100 / 12 = 8.33), and an int here silently rounded every rate.
   property real bucketMinutes: 15
@@ -491,18 +494,14 @@ Item {
     var fallback = Number(limit && limit.pace && limit.pace.resetsMs)
     return fallback > 0 && fallback <= Date.now()
   }
-  // Age only condemns a figure Burn Bar itself keeps refreshing. A snapshot
-  // (live === false) is never stale by age: Grok Bot logs its credits config
-  // only at startup, so a 15-minute bound blanked Grok's weekly row for days
-  // while the window it describes was still open. limitExpired() judges those.
+  // An open reset window cannot establish when usage was measured.
+  // Snapshots get fifteen minutes of actionable time. Older readings remain
+  // labelled as history, with no live gauge, alert or recommendation.
   function limitsStale(updatedAt, live) {
     void root.limitsTick
-    if (live === false) return false
-    var t = Number(updatedAt) || 0
-    return t <= 0 || Date.now() - t > root.limitsStaleMs
+    var t = Number(updatedAt), age = Date.now() - t
+    return !(t > 0) || age < -60000 || age > (live === false ? 900000 : root.limitsStaleMs)
   }
-  // True only for a snapshot whose figure is older than the staleness bound:
-  // still shown, but the panel says when it was measured.
   function limitsSnapshotAged(updatedAt, live) {
     void root.limitsTick
     if (live !== false) return false
@@ -589,7 +588,7 @@ Item {
       : ["python3", root.collectorPath,
         "--window", String(root.windowMinutes),
         "--buckets", String(root.bucketCount),
-        "--no-local"]).concat(hexArgs)
+        "--no-local"]).concat(hexArgs, ["--independent"])
     collector.running = true
     watchdog.restart()
   }
@@ -733,7 +732,14 @@ Item {
 
     try {
       root.buckets = parsed.buckets
-      root.generatedAt = num(parsed.generatedAt)
+      root.comparisons = parsed.comparisons || ({})
+      root.delayed = Array.isArray(parsed.delayed) ? parsed.delayed : []
+      root.peerSync = parsed.sync || null
+      for (var d = 0; d < root.delayed.length; ++d) {
+        var source = root.delayed[d]
+        if (["claude","codex","agy","grok","kimi","zcode"].indexOf(source) !== -1 && parsed[source])
+          parsed[source].limitsMeasuredAt = 0
+      }
       root.bucketMinutes = num(parsed.bucketMinutes) > 0 ? num(parsed.bucketMinutes) : 15
       root.claudeTotal = num(c.total)
       root.codexTotal = num(x.total)
@@ -914,6 +920,8 @@ Item {
         root.zcodePresent = false
         root.agyPresent = false
       }
+      // Refresh advice only after every field from this collection is visible.
+      root.generatedAt = num(parsed.generatedAt)
       if (!root.limitsEverTried && (root.claudePresent || root.codexPresent || root.agyPresent))
         root.refreshLimits()
     } catch (e) {
@@ -988,12 +996,17 @@ Item {
     root.limitsEverTried = true
     limitsRefresher.launched = false
     limitsKillTimer.stop()
-    var cmd = "omarchy-agent-usage-update --limits-only " + agents.join(" ") + "; rc=$?"
-    if (agents.indexOf("agy") >= 0) {
-      cmd += "; if [ -x /usr/share/omarchy/bin/omarchy-agent-usage-agy ] && [ ! -x \"${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-agent-usage-agy\" ]; then "
-        + "OMARCHY_PATH=/usr/share/omarchy /usr/share/omarchy/bin/omarchy-agent-usage-update --limits-only agy; fi"
+    // Start each updater immediately, including the distribution fallback.
+    // A slow native probe must not hold back the other providers' writes.
+    var cmd = "rc=0; pids=(); "
+    for (var i = 0; i < agents.length; i++) {
+      var call = "omarchy-agent-usage-update --limits-only " + agents[i]
+      if (agents[i] === "agy")
+        call = "if [ -x /usr/share/omarchy/bin/omarchy-agent-usage-agy ] && [ ! -x \"${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-agent-usage-agy\" ]; then "
+          + "OMARCHY_PATH=/usr/share/omarchy /usr/share/omarchy/bin/omarchy-agent-usage-update --limits-only agy; else " + call + "; fi"
+      cmd += "( " + call + " ) & pids+=($!); "
     }
-    cmd += "; exit $rc"
+    cmd += "for p in \"${pids[@]}\"; do wait \"$p\" || rc=$?; done; exit $rc"
     limitsRefresher.command = ["bash", "-c",
       "setsid bash -c \"$1\" & p=$!; trap 'kill -TERM -- -$p 2>/dev/null; exit 143' TERM INT; wait $p",
       "_", cmd]

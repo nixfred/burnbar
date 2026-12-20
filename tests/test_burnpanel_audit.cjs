@@ -622,3 +622,20 @@ test("Hero reserves the second line for the reset clock before optional details"
   assert.doesNotMatch(heroBlock, /window untouched|resets in rolled over/);
   assert.match(heroBlock, /panel\.allowanceText\(card\.live\)/);
 });
+
+test('history preserves gaps and only flags light use with enough coverage', () => {
+  const ctx = {panel:{}};
+  vm.createContext(ctx);
+  for (const f of ['shareText', 'periodSummary', 'utilization']) {
+    vm.runInContext(extractFunction(qml, f),ctx);
+    ctx.panel[f] = ctx[f];
+  }
+  const full = [{used:1.5,hours:720},{used:2,hours:720}];
+  assert.equal(ctx.periodSummary(full,30).comparison, '-50.0 pts');
+  assert.equal(ctx.utilization(full,7*86400000).note, 'Light use');
+  full[0].hours = 300;
+  assert.equal(ctx.utilization(full,7*86400000).ratio, -1);
+  assert.equal(ctx.periodSummary(full,30).comparison, 'Partial history');
+  assert.equal(ctx.periodSummary(null,30).value, 'No data');
+  assert.equal(ctx.periodSummary([{used:0,hours:24}],1).value, '0.0%');
+});

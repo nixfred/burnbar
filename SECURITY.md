@@ -44,7 +44,7 @@ state files below.
 
 **Burn Bar also logs in to another machine, but only when a compute GPU
 exists and `localHost` is not this machine.** Intel integrated graphics does
-not count. On a GPU-less laptop there is no ssh, no Ollama poll, and no
+not count. On a GPU-less laptop there is no Ollama ssh, no Ollama poll, and no
 local lane. When the Ollama box is another host (a Jetson named `nano`, for
 example) it gets there by running `ssh` as you, non-interactively
 (`BatchMode=yes`), every poll. On that box it reads sysfs and `/proc`, reads
@@ -78,7 +78,7 @@ prompt, never the reply. The journal line is the whole record.
 ## What leaves your machine
 
 Burn Bar has no telemetry, no update check, and no remote endpoint of its
-own. Four things do generate network traffic, and you should know all four:
+own. Five features can generate network traffic.
 
 1. **Omarchy's usage collectors, which Burn Bar triggers.** Every
    `limitsRefreshSec` seconds (default 300), on panel open and on refresh,
@@ -133,6 +133,17 @@ own. Four things do generate network traffic, and you should know all four:
      this-machine counts)
    Leave `hexUrl` empty and Burn Bar makes no network requests for it.
 
+5. **Private quota sync**, only with a user-owned, private `peer.json` in
+   the state directory. The service reads up to 32 KiB from the peer's
+   `quota-share.json` once per minute using SSH with strict host verification,
+   batch mode and forwarding disabled. This uses your existing SSH access.
+   Only pair machines you trust. No new listener or login is installed.
+   The export contains provider names, keyed account and window digests,
+   percentages, measurement times and reset times. Local usage, transcripts,
+   account labels and login credentials are excluded. Peer measurements are
+   never exported again. A failed connection leaves only the last validated
+   reading eligible until it expires.
+
 The Ollama URL is validated (http/https with a host, no query or fragment)
 before use, responses are capped at 1 MiB, model counts and string fields are
 bounded, a model name that would need truncating is refused, and non-finite
@@ -147,17 +158,19 @@ timer tick.
 | Path | Contents |
 |---|---|
 | `~/.local/state/omarchy/burnbar/history.json` | Bucketed token totals, per-agent splits, model names, plan-limit percentages, shared-box fleet summary, and per subscription the label of the signed-in account (an email or a name, at most 80 printable characters) |
-| `~/.local/state/omarchy/burnbar/scan-cache.json` | Per transcript file: size, mtime, byte offset, a 48-byte fingerprint of the bytes before that offset, the extracted numeric points (timestamp, counts, model name, Claude `message.id` or Zcode `requestId`), and for Codex the last cumulative counter. For the meter journal: the last cursor and the points |
+| `~/.local/state/omarchy/burnbar/quota-index.sqlite` | Rebuildable local index of quota samples and daily aggregates |
+| `~/.local/state/omarchy/burnbar/quota-share.json`, `peer-cache.json` | Optional private quota export and latest remote measurements |
+| `~/.local/state/omarchy/burnbar/scan-cache.json`, `scan-<source>.json`, `<source>.lock` | Per transcript file: size, mtime, byte offset, a 48-byte fingerprint of the bytes before that offset, the extracted numeric points (timestamp, counts, model name, Claude `message.id` or Zcode `requestId`), and for Codex the last cumulative counter. For the meter journal: the last cursor and the points |
 | `~/.local/state/omarchy/burnbar/collect.lock` | Empty; held while a collector runs so two never race |
 | `~/.local/state/omarchy/burnbar/kimi-plan.json` | Kimi's plan tier, the email or nickname of the key's owner from Kimi's `/me`, and when it was fetched |
 | `~/.local/state/omarchy/burnbar/kimi-usage.json` | Cached Kimi quota windows from `/usages` and when they were measured |
 | `~/.local/state/omarchy/burnbar/kimi-plan.tried`, `kimi-usage.tried` | Backoff timestamps written when a Kimi API call fails or returns empty so retries wait 5 minutes instead of firing every tick; removed once a request succeeds |
-| `~/.local/state/omarchy/burnbar/limit-samples.jsonl` | Append-only timestamped plan-limit percentage samples (pruned after 40 days and thinned on rewrite) used to compute burn rate, projections, and burndown curves |
+| `~/.local/state/omarchy/burnbar/limit-samples.jsonl` | Append-only timestamped plan-limit percentage samples (pruned after 63 days and thinned on rewrite) used to compute burn rate, projections, and burndown curves |
 | `~/.local/state/omarchy/burnbar/pace-ack.json` | Written by `BarWidget.qml` when you click a pace-warning chip to dismiss it; stores the window key, reset timestamp, and acknowledged pace stage across shell restarts |
 | `~/.local/state/omarchy/burnbar/hex-probe.json` | Cached `/api/ps`, `/api/tags`, `/api/version`, and `/_meter/usage` probe results for `hexUrl` (never stores prompts or replies) |
 | `~/.local/state/omarchy/burnbar/hex-samples.jsonl` | Append-only resident-memory and warm-model samples from `hexUrl` (trimmed when over 400 KB) used to plot box memory over time and count model swaps |
 
-`scan-cache.json` keys on absolute transcript paths, which include your project
+Each scan cache keys on absolute transcript paths, which include your project
 directory names. It is written with your account's default permissions under
 your own state directory and is never transmitted.
 

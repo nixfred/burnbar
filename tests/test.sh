@@ -109,7 +109,7 @@ command -v node >/dev/null && {
   run_quiet "5-hour window tests" node tests/test_session_heat.cjs
   ok "5-hour window: hot only when it bites, and the chip says 5-HOUR"
   run_quiet "pace flame tests" node tests/test_pace_flames.cjs
-  ok "pace flames: a margin that closes at the reset, one flame per state, hot to cold"
+  ok "pace flames: one verdict for cards and flames, one flame per state, hot to cold"
   run_quiet "service contract tests" node tests/test_service_contracts.cjs
   ok "service contracts: manifest defaults, URL merge, limits refresh quoting, watchdogs"
   run_quiet "barwidget audit tests" node tests/test_barwidget_audit.cjs

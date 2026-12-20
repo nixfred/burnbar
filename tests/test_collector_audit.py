@@ -704,7 +704,7 @@ class TestCol09WithPaceFrozenAndSnapshot(unittest.TestCase):
         self.ns["PACE"]["next"] = []
         payload = {
             "limitsLive": live,
-            "limitsMeasuredAt": measured_at,
+            "limitsMeasuredAt": measured_at or at,
             "limits": [{"label": "Weekly (7-day)", "percent": pct, "resetsAt": iso(resets or self.future)}],
         }
         self.ns["with_pace"](payload, "claude")
@@ -729,8 +729,10 @@ class TestCol09WithPaceFrozenAndSnapshot(unittest.TestCase):
         # Fresh probe reading at NOW_MS + 25 min: gap sample IS recorded.
         self._tick(NOW_MS + 25 * MIN, 0.40, live=True, measured_at=NOW_MS + 25 * MIN)
         self.assertEqual(len(self.path.read_text().splitlines()), 2)
-        # Genuine percent change records immediately even if measured_at lags.
+        # A delayed sample cannot turn a stale measurement into new usage.
         self._tick(NOW_MS + 26 * MIN, 0.42, live=True, measured_at=NOW_MS)
+        self.assertEqual(len(self.path.read_text().splitlines()), 2)
+        self._tick(NOW_MS + 27 * MIN, 0.42, live=True, measured_at=NOW_MS + 27 * MIN)
         self.assertEqual(len(self.path.read_text().splitlines()), 3)
 
 
@@ -843,7 +845,7 @@ class TestCol14MiscHardening(unittest.TestCase):
 
     def test_save_samples_clears_corrupt_or_expired_only_file(self):
         path = self.root / "limit-samples.jsonl"
-        old = json.dumps({"ts": NOW_MS - 60 * DAY, "key": "claude|w", "pct": 0.5, "resets": NOW_MS - 50 * DAY})
+        old = json.dumps({"ts": NOW_MS - 64 * DAY, "key": "claude|w", "pct": 0.5, "resets": NOW_MS - 50 * DAY})
         path.write_text("not json\n" + old + "\n")
         ns = load_funcs(
             ["thin_samples", "load_samples", "save_samples", "write_atomic"],
@@ -1174,6 +1176,98 @@ class TestHexGpuTelemetry(unittest.TestCase):
         self.assertIn("500", hx["box"]["error"])
         self.assertEqual(hx["all"]["requests"], 42)
         self.assertEqual(hx["all"]["gpu"]["busyPct"], 55)
+
+
+class InsightsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home, state, self.env = make_env(self.root)
+        self.out = state / "omarchy/burnbar"
+        self.out.mkdir(parents=True)
+        self.usage = state / "omarchy/agents/usage"
+        self.usage.mkdir(parents=True)
+        self.row = {"label": "Weekly (7-day)", "percent": .15, "resetsAt": iso(NOW_MS + 7 * DAY - 4 * HOUR)}
+        self.record = {"limits": [self.row], "updatedAt": iso(NOW_MS - MIN)}
+        (self.usage / "codex.json").write_text(json.dumps(self.record))
+
+    def collect(self):
+        run = subprocess.run([sys.executable, str(COLLECT), "--independent", "--no-local", "--print"],
+                             timeout=9, check=True, capture_output=True, env=self.env)
+        return json.loads(run.stdout)
+
+    def test_stalled_provider_does_not_block_other_results(self):
+        (self.home / ".claude.json").parent.mkdir(exist_ok=True)
+        os.mkfifo(self.home / ".claude.json")
+        result = self.collect()
+        self.assertEqual(result["delayed"], ["claude"])
+        self.assertAlmostEqual(result["codex"]["limits"][0]["percent"], .15)
+        self.assertIn("Delayed", result["claude"]["limitsStatus"])
+
+    def test_history_cold_warm_append_and_replace(self):
+        path = self.out / "limit-samples.jsonl"
+        yesterday = NOW_MS - DAY
+        key = "codex|Weekly (7-day)"
+        def sample(t, p):
+            return json.dumps(dict(ts=t, key=key, pct=p, resets=NOW_MS - 4 * HOUR)) + "\n"
+        path.write_text(sample(yesterday - 5 * MIN, .3) + sample(yesterday, .45))
+        first = self.collect()
+        self.assertEqual(first["historyRead"], "rebuild")
+        self.assertAlmostEqual(first["comparisons"][key][0][0]["used"], .15)
+        self.assertEqual(first["comparisons"][key][0][1]["used"], -1)
+        self.assertEqual(self.collect()["historyRead"], "append")
+        warm = self.collect()
+        self.assertEqual(warm["historyRead"], "cached")
+        self.assertEqual(warm["comparisons"], first["comparisons"])
+        self.assertEqual((self.out / "quota-index.sqlite").stat().st_mode & 0o077, 0)
+        path.write_text(sample(yesterday, .1))
+        self.assertEqual(self.collect()["historyRead"], "rebuild")
+        self.assertNotIn(key, self.collect()["comparisons"])
+
+    def test_independent_and_serial_share_the_same_grid(self):
+        self.env["BURNBAR_METER_JOURNAL"] = ""
+        ledger = self.out / "local-usage.jsonl"
+        ledger.write_text(json.dumps({"ts": NOW_MS-1000, "source": "hex", "model": "test",
+                                      "prompt": 400, "output": 12}) + "\n")
+        serial = json.loads(subprocess.check_output([sys.executable, str(COLLECT), "--no-local", "--print"],
+                                                    env=self.env))
+        split = self.collect()
+        self.assertEqual(serial["buckets"], split["buckets"])
+        self.assertEqual(split["local"]["total"], 412)
+        self.assertEqual(split["hex"]["total"], 412)
+        self.assertEqual(split["offloadShare"], 1)
+
+    def test_peer_is_atomic_newer_identified_and_never_reexported(self):
+        ns = load_funcs(["quota_record", "merge_quota", "synchronize", "parse_iso_ms", "write_atomic"],
+                        extra={"now_ms": NOW_MS, "READERS": ["codex"], "OUT_DIR": self.out})
+        key = os.urandom(32)
+        agent = dict(self.record, accountLabel="demo@example.invalid", _scope="one",
+                     limitsLive=True, limitsMeasuredAt=NOW_MS-2*MIN, total=77)
+        local = ns["quota_record"]("codex", agent, key)
+        remote = ns["quota_record"]("codex", dict(agent, limitsMeasuredAt=NOW_MS,
+                                                   limits=[dict(self.row, percent=.27)]), key)
+        for label in ("", "API key", "Unknown"):
+            self.assertIsNone(ns["quota_record"]("codex", dict(agent, accountLabel=label), key))
+        self.assertNotIn("demo", json.dumps(local))
+        self.assertNotIn("total", json.dumps(local))
+        for variation in ({"accountLabel": "else@example.invalid"}, {"_scope": "two"},
+                          {"planTier": "other"}, {"limitsMeasuredAt": NOW_MS+MIN},
+                          {"limitsMeasuredAt": NOW_MS-5*MIN},
+                          {"limits": [dict(self.row, resetsAt=iso(NOW_MS+DAY))]}):
+            candidate = ns["quota_record"]("codex", dict(dict(agent, limitsMeasuredAt=NOW_MS), **variation), key)
+            self.assertFalse(ns["merge_quota"](agent, local, candidate))
+        for rows in ({}, {"extra": [0, 1]}, {next(iter(local["rows"])): [NOW_MS+7*DAY-4*HOUR, True]}):
+            self.assertFalse(ns["merge_quota"](agent, local, dict(remote, rows=rows)))
+        self.assertFalse(ns["merge_quota"](agent, dict(local, at=NOW_MS-DAY), dict(remote, at=NOW_MS-HOUR)))
+        data = {"codex": agent, "delayed": []}
+        ns["synchronize"](data, {"online": True, "readings": {"codex": remote}}, {"key": key.hex()})
+        self.assertEqual(agent["limits"][0]["percent"], .27)
+        self.assertEqual(agent["total"], 77)
+        self.assertEqual(data["sync"]["used"], ["codex"])
+        exported = self.out / "quota-share.json"
+        self.assertEqual(json.loads(exported.read_text()), {"codex": local})
+        self.assertEqual(exported.stat().st_mode & 0o077, 0)
 
 
 if __name__ == "__main__":

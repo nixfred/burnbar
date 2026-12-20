@@ -884,3 +884,16 @@ test('discoverPending queues re-discovery on in-flight settings changes and disc
   const discBlock = extractEnclosingBlock(serviceSrc, 'id: gpuDiscover');
   assert.match(discBlock, /if\s*\(\s*root\.discoverPending\s*\)\s*\{[\s\S]{0,120}root\.discoverPending = false[\s\S]{0,120}root\.discoverGpu\(\)/);
 });
+
+test('snapshots expire after fifteen minutes even with a distant reset', () => {
+  const now = 1800000000000;
+  const ctx = {root:{limitsTick:1,limitsStaleMs:3600000}, Date:{now:()=>now}};
+  vm.createContext(ctx);
+  vm.runInContext(extractFunc(serviceSrc,'limitsStale'),ctx);
+  assert.equal(ctx.limitsStale(now-95*3600000,false), true);
+  assert.equal(ctx.limitsStale(now-900001,false), true);
+  assert.equal(ctx.limitsStale(now-900000,false), false);
+  assert.equal(ctx.limitsStale(now-900001,true), false);
+  assert.equal(ctx.limitsStale(0,false), true);
+  assert.equal(ctx.limitsStale(now+61000,true), true);
+});

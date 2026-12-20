@@ -648,7 +648,7 @@ BarWidget {
       var asOf = asOfText(id)
       if (live) {
         line += "\n" + quotaShare(live.used, false) + " used  ·  " + Math.round(live.elapsed * 100) + "% of the "
-          + windowWord(limit) + " gone  ·  on pace within " + Math.round(paceMargin(live.elapsed) * 100) + " pts"
+          + windowWord(limit) + " elapsed"
           + (asOf !== "" ? "  ·  " + asOf : "")
         line += "\n" + standingText(id, now, true)
       } else if (seen > 0 && svc && svc.limitsStale(meta.measuredAt, meta.live)) {
@@ -1188,7 +1188,7 @@ BarWidget {
       var id = key.split("|")[0]
       if (!focusOk(id)) continue
       var live = liveFor(id, now)
-      if (!live) continue
+      if (!live || snapshotOutrun(id)) continue
       var stopAck = root.paceAck ? root.paceAck[id + "|stop"] : null
       var stopResets = Number(pace.resetsMs) || 0
       stopCandidates.push({
@@ -1302,21 +1302,11 @@ BarWidget {
   }
 
   // ── pace flames ───────────────────────────────────────────────────────────
-  // How far either side of an even spend still counts as on pace: 15% of the
-  // even spend still ahead. That is fifteen points of the plan just after a
-  // reset, closing to nothing at the rollover, because the nearer the deadline
-  // the less time is left to correct. Pure.
-  function paceMargin(elapsed) { return 0.15 * Math.max(0, 1 - Number(elapsed)) }
-
-  // One subscription as a flame, from paceLive. Above the margin is on fire,
-  // going into debt; below it is gone cold, more in the bank than the time left
-  // can use; inside it is a steady burn. A spent plan is on fire whatever the
-  // clock says, and no reading is unknown, never a guess. Pure.
+  // Same thresholds as the card. The flame never gets a second tolerance.
   function paceFlameState(live) {
     if (!live) return "unknown"
-    if (live.spent || live.low || live.dryAt) return "fire"
-    var d = live.used - live.elapsed, m = paceMargin(live.elapsed)
-    return d > m ? "fire" : d < -m ? "cold" : "steady"
+    if (live.spent || live.low || live.dryAt || live.over) return "fire"
+    return live.banked >= 0.01 ? "cold" : "steady"
   }
 
   // One flame per state, hot to cold, each as big as the hardest burn it holds.
@@ -1369,7 +1359,7 @@ BarWidget {
     var now = Date.now(), rows = []
     for (var i = 0; i < visibleSubs.length; i++) {
       var id = visibleSubs[i]
-      rows.push({ id: id, state: paceFlameState(liveFor(id, now)), burn: laneBurn(id, now) })
+      rows.push({ id: id, state: snapshotOutrun(id) ? "unknown" : paceFlameState(liveFor(id, now)), burn: laneBurn(id, now) })
     }
     return rows
   }
@@ -1472,12 +1462,14 @@ BarWidget {
       var need = r.minBank > 0 ? r.minBank : MIN_BANK
       if (r.id === previousId) need = need * 0.5
       if (r.live.spent || r.live.low || r.live.dryAt || r.blocked || !(r.live.banked >= need)) continue
+      if (r.hourSafe === false) continue
       ok.push(r)
     }
     out.ahead = ok.length
     out.rest.sort(function(a, b) { return a.comeBackAt - b.comeBackAt })
     if (out.count < 2 || ok.length === 0) return out
     ok.sort(function(a, b) {
+      if (!!a.snapshot !== !!b.snapshot) return a.snapshot ? 1 : -1
       if (b.live.room !== a.live.room) return b.live.room - a.live.room
       if (b.live.banked !== a.live.banked) return b.live.banked - a.live.banked
       return a.live.leftMs - b.live.leftMs
@@ -1486,7 +1478,7 @@ BarWidget {
       for (i = 1; i < ok.length; i++) {
         if (ok[i].id !== previousId) continue
         // The challenger has to be clearly better, not better by a rounding.
-        if (ok[0].live.room < ok[i].live.room * STICK) ok.unshift(ok.splice(i, 1)[0])
+        if (!!ok[0].snapshot === !!ok[i].snapshot && ok[0].live.room < ok[i].live.room * STICK) ok.unshift(ok.splice(i, 1)[0])
         break
       }
     }
@@ -1847,13 +1839,34 @@ BarWidget {
   // Hidden lanes are left out too: a sub the user unticked is one they do not
   // want to hear about.
   property var guidance: ({ count: 0, pick: "", next: "", urgent: false, room: 0, rest: [], ahead: 0 })
+  function hourSafe(limit, now) {
+    if (!limit) return true
+    var rate = Number((limit.pace || {}).ratePerHour)
+    var hours = Math.min(1, (resetTime(limit) - now) / 3600000)
+    return hours > 0 && !(rate > 0 && limit.percent + rate * hours >= 1)
+  }
+
+  function readingLabel(id, now) {
+    if (!svc) return "Waiting"
+    if (svc.delayed && svc.delayed.indexOf(id) >= 0) return "Delayed"
+    var meta = subMeta(id), at = Number(meta.measuredAt)
+    if (!(at > 0)) return "No reading"
+    var age = Math.max(0, Math.floor((now - at) / 60000))
+    var source = svc.limitsStale(at, meta.live) ? "Stale" : snapshotOutrun(id) ? "Used since"
+      : svc.peerSync && svc.peerSync.used.indexOf(id) >= 0 ? "Synced" : meta.live ? "Live" : "Snapshot"
+    return source + " · " + (age < 1 ? "just now" : age < 60 ? age + "m ago"
+      : age < 1440 ? Math.floor(age / 60) + "h ago" : Math.floor(age / 1440) + "d ago")
+  }
+
   function refreshGuidance() {
     var ids = ["claude", "codex", "grok", "kimi", "agy"], rows = [], now = Date.now()
     for (var i = 0; i < ids.length; i++) {
       var id = ids[i]
       if (!subMeta(id).present || !focusOk(id)) continue
       // Once activity overtakes the snapshot, its remaining allowance is unknown.
+      var safe = hourSafe(primaryLimit(id), now) && hourSafe(sessionLimit(id), now)
       rows.push({ id: id, live: liveFor(id, now), fresh: !snapshotOutrun(id),
+                  snapshot: isSnapshot(id), hourSafe: safe,
                   blocked: guideBlocked(id, sessionBlock(id) > 0, sessionHeatFor(id, now)),
                   minBank: isSnapshot(id) ? 0.10 : 0 })
     }
@@ -1899,9 +1912,10 @@ BarWidget {
     if (g.pick !== "") {
       var live = liveFor(g.pick, now)
       if (!live) return ""
-      var asOf = asOfText(g.pick)
-      return quotaShare(live.used, true) + " left" + (asOf !== "" ? "  ·  " + asOf : "")
-        + "  ·  " + resetText(live.resetsMs, now, false)
+      var session = sessionLimit(g.pick)
+      return "Next hour · " + quotaShare(live.used, true) + " left"
+        + (session ? " · 5h " + quotaShare(session.percent, true) + " left" : "")
+        + " · " + resetText(live.resetsMs, now, true) + " · " + readingLabel(g.pick, now)
     }
     if (g.risk) return usageAdvice(liveFor(g.risk, now), now, false).replace("\n", " ")
     if (g.rest.length > 0) {

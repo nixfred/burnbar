@@ -57,7 +57,11 @@ points, so "last 5h" means the last 300 minutes and "1 HOUR" means 60.
 import base64
 import datetime
 import fcntl
+import hashlib
+import hmac
 import http.client
+import signal
+import sqlite3
 import json
 import math
 import os
@@ -141,7 +145,7 @@ def str_arg(flag, fallback, limit=64):
 
 USAGE = """burnbar-collect: bucket Claude, Codex, Grok, Kimi, Zcode and Antigravity token burn into a rolling window.
 
-usage: burnbar-collect [--window MIN] [--buckets N] [--no-local]
+usage: burnbar-collect [--window MIN] [--buckets N] [--no-local] [--independent]
                        [--meter-host HOST] [--meter-unit UNIT] [--hex-url URL] [--print]
 
   --window MIN       minutes the strip reaches back (30..1440, default 300)
@@ -301,7 +305,8 @@ def load_cache():
     return files if isinstance(files, dict) else {}
 
 
-cache = load_cache()
+INDEPENDENT = '--independent' in sys.argv
+cache = {} if INDEPENDENT else load_cache()
 next_cache = {}
 
 
@@ -750,49 +755,55 @@ def is_kimi_model(model):
 # Claude: every revision of a streamed message carries the same id; the last
 # revision has the most output and is the one that counts. Anonymous points
 # (no id) are kept as they are.
-best = {}
-anonymous = []
-file_of = {}
-for f in walk(CLAUDE_ROOT, lambda n: n.endswith(".jsonl")):
-    for pt in scan(f, claude_extract):
+def scan_claude():
+    global kimi_seen
+    best = {}
+    anonymous = []
+    file_of = {}
+    for f in walk(CLAUDE_ROOT, lambda n: n.endswith(".jsonl")):
+        for pt in scan(f, claude_extract):
+            try:
+                mid = pt[2] if len(pt) > 2 else ""
+            except Exception:
+                continue
+            if not mid:
+                anonymous.append((pt, f))
+                continue
+            held = best.get(mid)
+            if held is None or pt[1] > held[0][1] or (pt[1] == held[0][1] and pt[0] > held[0][0]):
+                best[mid] = (pt, f)
+    touched = set()
+    kimi_touched = set()
+    # Presence for Kimi cannot be "a transcript directory exists" the way it is for
+    # the others: Kimi has no directory of its own. It is "a Kimi-model turn is in
+    # the transcripts we scanned", which the prune bound holds at about a day.
+    kimi_seen = False
+    for pt, f in list(best.values()) + anonymous:
         try:
-            mid = pt[2] if len(pt) > 2 else ""
-        except Exception:
-            continue
-        if not mid:
-            anonymous.append((pt, f))
-            continue
-        held = best.get(mid)
-        if held is None or pt[1] > held[0][1] or (pt[1] == held[0][1] and pt[0] > held[0][0]):
-            best[mid] = (pt, f)
-touched = set()
-kimi_touched = set()
-# Presence for Kimi cannot be "a transcript directory exists" the way it is for
-# the others: Kimi has no directory of its own. It is "a Kimi-model turn is in
-# the transcripts we scanned", which the prune bound holds at about a day.
-kimi_seen = False
-for pt, f in list(best.values()) + anonymous:
-    try:
-        if is_kimi_model(pt[3] if len(pt) > 3 else ""):
-            kimi_seen = True
-            if kimi.add(pt):
-                kimi_touched.add(f)
-        elif claude.add(pt):
-            touched.add(f)
-    except Exception:
-        continue
-claude.files = len(touched)
-kimi.files = len(kimi_touched)
-
-touched = set()
-for f in walk(CODEX_ROOT, lambda n: n.startswith("rollout-") and n.endswith(".jsonl")):
-    for pt in scan(f, codex_extract):
-        try:
-            if codex.add(pt):
+            if is_kimi_model(pt[3] if len(pt) > 3 else ""):
+                kimi_seen = True
+                if kimi.add(pt):
+                    kimi_touched.add(f)
+            elif claude.add(pt):
                 touched.add(f)
         except Exception:
             continue
-codex.files = len(touched)
+    claude.files = len(touched)
+    kimi.files = len(kimi_touched)
+
+
+def scan_codex():
+    touched = set()
+    for f in walk(CODEX_ROOT, lambda n: n.startswith("rollout-") and n.endswith(".jsonl")):
+        for pt in scan(f, codex_extract):
+            try:
+                if codex.add(pt):
+                    touched.add(f)
+            except Exception:
+                continue
+    codex.files = len(touched)
+
+
 
 
 # ── Grok (Grok Bot / Build sessions under ~/.grok) ───────────────────────────
@@ -913,15 +924,18 @@ def scan_grok(path):
 
 
 grok = Agent("grok")
-touched = set()
-for f in walk(GROK_ROOT, lambda n: n == "updates.jsonl"):
-    for pt in scan_grok(f):
-        try:
-            if grok.add(pt):
-                touched.add(f)
-        except Exception:
-            continue
-grok.files = len(touched)
+def scan_grok_sessions():
+    touched = set()
+    for f in walk(GROK_ROOT, lambda n: n == "updates.jsonl"):
+        for pt in scan_grok(f):
+            try:
+                if grok.add(pt):
+                    touched.add(f)
+            except Exception:
+                continue
+    grok.files = len(touched)
+
+
 
 
 # ── Zcode (Z.ai's coding agent, ~/.zcode/cli/rollout) ────────────────────────
@@ -964,55 +978,58 @@ def zcode_root_of(path_text):
 # anonymous requests. Only this lane needs rebuilding; other agents retain
 # their caches. Deleted legacy rollouts cannot recover their full identity,
 # so discard those points rather than risk carrying duplicate usage forward.
-for key in list(cache):
-    if zcode_root_of(key):
-        entry = valid_entry(cache[key])
-        if not entry or entry.get("zcodeIdentityVersion") != 1:
-            del cache[key]
+def scan_zcode():
+    for key in list(cache):
+        if zcode_root_of(key):
+            entry = valid_entry(cache[key])
+            if not entry or entry.get("zcodeIdentityVersion") != 1:
+                del cache[key]
 
 
-walked = set()
-for f in walk(ZCODE_ROOT, lambda n: n.startswith("model-io-") and n.endswith(".jsonl")):
-    key = str(f)
-    walked.add(key)
-    held = []
-    prev = valid_entry(cache.get(key)) if cache else None
-    if prev:
-        held = prune(prev.get("points") or [])
-    fresh_pts = scan(f, zcode_extract)
-    union = zcode_union(held, fresh_pts)
-    for pt in union:
-        try:
-            zcode_keep(pt, f)
-        except Exception:
-            continue
-    entry = next_cache.get(key)
-    if entry is not None:
-        entry["points"] = union
-        entry["zcodeIdentityVersion"] = 1
-    elif prev is not None and union:
-        next_cache[key] = dict(prev, points=union)
-
-# Rotation also deletes files outright. Whatever the cache still holds for a
-# zcode path that is no longer on disk keeps counting until it ages out, and
-# the entry is carried forward so the run after this one can do the same.
-if cache:
-    for key, raw in cache.items():
-        if key in walked or not zcode_root_of(key):
-            continue
-        entry = valid_entry(raw)
-        if not entry:
-            continue
-        pts = zcode_union(prune(entry.get("points") or []), [])
-        if not pts:
-            continue
-        for pt in pts:
+    walked = set()
+    for f in walk(ZCODE_ROOT, lambda n: n.startswith("model-io-") and n.endswith(".jsonl")):
+        key = str(f)
+        walked.add(key)
+        held = []
+        prev = valid_entry(cache.get(key)) if cache else None
+        if prev:
+            held = prune(prev.get("points") or [])
+        fresh_pts = scan(f, zcode_extract)
+        union = zcode_union(held, fresh_pts)
+        for pt in union:
             try:
-                zcode_keep(pt, Path(key))
+                zcode_keep(pt, f)
             except Exception:
                 continue
-        next_cache[key] = dict(entry, points=pts)
-zcode.files = len(touched)
+        entry = next_cache.get(key)
+        if entry is not None:
+            entry["points"] = union
+            entry["zcodeIdentityVersion"] = 1
+        elif prev is not None and union:
+            next_cache[key] = dict(prev, points=union)
+
+    # Rotation also deletes files outright. Whatever the cache still holds for a
+    # zcode path that is no longer on disk keeps counting until it ages out, and
+    # the entry is carried forward so the run after this one can do the same.
+    if cache:
+        for key, raw in cache.items():
+            if key in walked or not zcode_root_of(key):
+                continue
+            entry = valid_entry(raw)
+            if not entry:
+                continue
+            pts = zcode_union(prune(entry.get("points") or []), [])
+            if not pts:
+                continue
+            for pt in pts:
+                try:
+                    zcode_keep(pt, Path(key))
+                except Exception:
+                    continue
+            next_cache[key] = dict(entry, points=pts)
+    zcode.files = len(touched)
+
+
 
 
 # ── Google Antigravity (~/.gemini/antigravity-cli/brain) ─────────────────────
@@ -1020,28 +1037,31 @@ zcode.files = len(touched)
 # step_index is unique per file; deduping per file keeps the largest revision
 # if a step is ever updated in place.
 agy = Agent("agy")
-touched = set()
-for f in walk(AGY_ROOT, lambda n: n == "transcript.jsonl"):
-    file_best = {}
-    file_anon = []
-    for pt in scan(f, agy_extract):
-        try:
-            sid = pt[2] if len(pt) > 2 else ""
-        except Exception:
-            continue
-        if not sid:
-            file_anon.append(pt)
-            continue
-        held = file_best.get(sid)
-        if held is None or pt[1] > held[1] or (pt[1] == held[1] and pt[0] > held[0]):
-            file_best[sid] = pt
-    for pt in list(file_best.values()) + file_anon:
-        try:
-            if agy.add(pt):
-                touched.add(f)
-        except Exception:
-            continue
-agy.files = len(touched)
+def scan_agy():
+    touched = set()
+    for f in walk(AGY_ROOT, lambda n: n == "transcript.jsonl"):
+        file_best = {}
+        file_anon = []
+        for pt in scan(f, agy_extract):
+            try:
+                sid = pt[2] if len(pt) > 2 else ""
+            except Exception:
+                continue
+            if not sid:
+                file_anon.append(pt)
+                continue
+            held = file_best.get(sid)
+            if held is None or pt[1] > held[1] or (pt[1] == held[1] and pt[0] > held[0]):
+                file_best[sid] = pt
+        for pt in list(file_best.values()) + file_anon:
+            try:
+                if agy.add(pt):
+                    touched.add(f)
+            except Exception:
+                continue
+    agy.files = len(touched)
+
+
 
 
 # Grok's billing snapshots are the one place it names the plan, so one read per
@@ -1288,14 +1308,6 @@ def agent_present(root, match):
 
 # Present means 'this machine uses this agent', not 'tokens in the window'.
 # A quiet hour must not hide a lane that was installed yesterday.
-claude_present = agent_present(CLAUDE_ROOT, lambda n: n.endswith(".jsonl"))
-codex_present = agent_present(CODEX_ROOT, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"))
-grok_present = agent_present(GROK_ROOT, lambda n: n == "updates.jsonl")
-# Presence is not only "a rollout file exists": rotation deletes files while
-# their requests are still inside the window, and a lane with counted burn
-# must not hide because its store was tidied.
-zcode_present = (agent_present(ZCODE_ROOT, lambda n: n.startswith("model-io-") and n.endswith(".jsonl"))
-                 or bool(zcode_ids))
 def kimi_configured():
     """True when this machine is set up for Kimi at all: its plan or its quota
     came back from Kimi's own API. Fred, 2026-09-20: "It should default on
@@ -1323,14 +1335,6 @@ def agy_usage_present():
     except (OSError, ValueError, TypeError):
         return False
     return isinstance(raw, dict) and (raw.get("ready") is True or bool(raw.get("limits")))
-
-
-agy_present = agent_present(AGY_ROOT, lambda n: n == "transcript.jsonl") or agy.total > 0 or agy_usage_present()
-kimi_present = kimi_seen or kimi.total > 0 or kimi_configured()
-if not grok_present and GROK_LOG.is_file():
-    grok_present = True
-if not grok_present and grok_app_usage():
-    grok_present = True
 
 
 # ── local (Ollama) tokens, from the ollama-meter journal on the Ollama box ───
@@ -1546,87 +1550,6 @@ hex_box = Agent("hex")
 hex_speed = [0, 0]      # generated tokens and milliseconds, over requests that were timed
 local_available = True
 local_reason = ""
-jhit = valid_journal_entry(cache.get(JOURNAL_KEY))
-# Which journal the kept points came from. Two sources with different line
-# shapes share this cache, so a cursor from one is meaningless to the other.
-local_source = (jhit or {}).get("source") or "meter"
-cursor = jhit["cursor"] if jhit else ""
-state = dict(jhit["state"]) if jhit else {}
-kept = list(jhit["points"]) if jhit else []
-cached_since = jhit.get("since") if jhit else None
-if not (isinstance(cached_since, int) and not isinstance(cached_since, bool)):
-    cached_since = None
-# A file override always reads the whole file regardless of any cached cursor.
-if os.environ.get("BURNBAR_METER_JOURNAL") is not None:
-    cursor = ""
-# Widening --window past what the cache originally scanned (or a cache entry
-# without "since") forces a cold full re-read so older local tokens inside the
-# widened window are not permanently missed.
-elif cursor and (cached_since is None or scan_floor < cached_since):
-    cursor = ""
-if NO_LOCAL:
-    lines, new_cursor, err = [], "", "no discrete GPU"
-    local_available = False
-    local_reason = "no discrete GPU"
-    state, kept = {}, []
-else:
-    # Go back to the journal the kept points actually came from. The fallback
-    # to Ollama's own unit below only fires on a cold read, so once it had
-    # chosen that source every later run still asked METER_UNIT, a unit this
-    # box does not run, and got nothing, forever. The lane stayed
-    # "available" and simply stopped advancing at whatever its first read saw.
-    read_unit, read_match = journal_source_args(local_source)
-    lines, new_cursor, err = journal_lines(cursor, read_unit, read_match)
-    # A cursor the journal can no longer seek to (a vacuumed file, or one it
-    # simply refuses) fails the read. Re-read the window from scratch: that
-    # returns the complete set for the window and replaces what was kept.
-    if err and cursor:
-        cursor, state, kept = "", {}, []
-        lines, new_cursor, err = journal_lines("", read_unit, read_match)
-    if err:
-        local_available = False
-        local_reason = err
-    elif not cursor and not lines and os.environ.get("BURNBAR_METER_JOURNAL") is None:
-        # A cold read that found nothing: is the meter even installed, or just
-        # quiet? If it is absent, Ollama's own journal is itself a per-request
-        # ledger: a GPU that is plainly busy must not report zero tokens just
-        # because the optional meter was never installed on this box.
-        if unit_missing(METER_UNIT):
-            olines, ocursor, oerr = journal_lines("", OLLAMA_UNIT, OLLAMA_MATCH)
-            if not oerr and olines:
-                local_source, lines, new_cursor, err = "ollama", olines, ocursor, ""
-                state, kept = {}, []
-            elif unit_missing(OLLAMA_UNIT):
-                local_available = False
-                local_reason = "%s runs neither %s nor %s" % (METER_HOST, METER_UNIT, OLLAMA_UNIT)
-            else:
-                local_available = False
-                local_reason = "%s has no %s unit and %s has logged no requests" % (
-                    METER_HOST, METER_UNIT, OLLAMA_UNIT)
-# Any successful full read (not --after-cursor: cold read, widened window,
-# file override, or cursorless journalctl) replaces cached points and parser
-# state rather than appending to them, so tokens are never doubled across runs.
-if not err and not cursor:
-    kept, state = [], {}
-# Guarded like every transcript scan: the parsers trust the SHAPE of the cached
-# state, and a cache whose nested maps were corrupted raised here, outside any
-# try, and took the whole run (every cloud lane included) down with it.
-try:
-    if err:
-        local_points = prune(kept)
-    elif local_source == "ollama":
-        local_points = prune(kept + parse_ollama_journal(lines, state))
-    else:
-        local_points = prune(kept + parse_journal(lines, state))
-except Exception:
-    state, local_points = {}, prune(kept if isinstance(kept, list) else [])
-for pt in local_points:
-    try:
-        local.add(pt)
-    except Exception:
-        continue
-
-
 # ── local tokens Ollama's journal never sees ─────────────────────────────────
 # local-ai (TabbyAPI) and an NPU embedder keep no per-request ledger, so the
 # callers that use them append one line each to this file:
@@ -1660,24 +1583,107 @@ def ledger_extract(line, _state):
     return [ts, prompt + output, "", name, [prompt, 0, output, 0], ms or 0]
 
 
-for pt in scan(LOCAL_LEDGER, ledger_extract):
+def scan_local():
+    global local_available, local_reason
+    jhit = valid_journal_entry(cache.get(JOURNAL_KEY))
+    # Which journal the kept points came from. Two sources with different line
+    # shapes share this cache, so a cursor from one is meaningless to the other.
+    local_source = (jhit or {}).get("source") or "meter"
+    cursor = jhit["cursor"] if jhit else ""
+    state = dict(jhit["state"]) if jhit else {}
+    kept = list(jhit["points"]) if jhit else []
+    cached_since = jhit.get("since") if jhit else None
+    if not (isinstance(cached_since, int) and not isinstance(cached_since, bool)):
+        cached_since = None
+    # A file override always reads the whole file regardless of any cached cursor.
+    if os.environ.get("BURNBAR_METER_JOURNAL") is not None:
+        cursor = ""
+    # Widening --window past what the cache originally scanned (or a cache entry
+    # without "since") forces a cold full re-read so older local tokens inside the
+    # widened window are not permanently missed.
+    elif cursor and (cached_since is None or scan_floor < cached_since):
+        cursor = ""
+    if NO_LOCAL:
+        lines, new_cursor, err = [], "", "no discrete GPU"
+        local_available = False
+        local_reason = "no discrete GPU"
+        state, kept = {}, []
+    else:
+        # Go back to the journal the kept points actually came from. The fallback
+        # to Ollama's own unit below only fires on a cold read, so once it had
+        # chosen that source every later run still asked METER_UNIT, a unit this
+        # box does not run, and got nothing, forever. The lane stayed
+        # "available" and simply stopped advancing at whatever its first read saw.
+        read_unit, read_match = journal_source_args(local_source)
+        lines, new_cursor, err = journal_lines(cursor, read_unit, read_match)
+        # A cursor the journal can no longer seek to (a vacuumed file, or one it
+        # simply refuses) fails the read. Re-read the window from scratch: that
+        # returns the complete set for the window and replaces what was kept.
+        if err and cursor:
+            cursor, state, kept = "", {}, []
+            lines, new_cursor, err = journal_lines("", read_unit, read_match)
+        if err:
+            local_available = False
+            local_reason = err
+        elif not cursor and not lines and os.environ.get("BURNBAR_METER_JOURNAL") is None:
+            # A cold read that found nothing: is the meter even installed, or just
+            # quiet? If it is absent, Ollama's own journal is itself a per-request
+            # ledger: a GPU that is plainly busy must not report zero tokens just
+            # because the optional meter was never installed on this box.
+            if unit_missing(METER_UNIT):
+                olines, ocursor, oerr = journal_lines("", OLLAMA_UNIT, OLLAMA_MATCH)
+                if not oerr and olines:
+                    local_source, lines, new_cursor, err = "ollama", olines, ocursor, ""
+                    state, kept = {}, []
+                elif unit_missing(OLLAMA_UNIT):
+                    local_available = False
+                    local_reason = "%s runs neither %s nor %s" % (METER_HOST, METER_UNIT, OLLAMA_UNIT)
+                else:
+                    local_available = False
+                    local_reason = "%s has no %s unit and %s has logged no requests" % (
+                        METER_HOST, METER_UNIT, OLLAMA_UNIT)
+    # Any successful full read (not --after-cursor: cold read, widened window,
+    # file override, or cursorless journalctl) replaces cached points and parser
+    # state rather than appending to them, so tokens are never doubled across runs.
+    if not err and not cursor:
+        kept, state = [], {}
+    # Guarded like every transcript scan: the parsers trust the SHAPE of the cached
+    # state, and a cache whose nested maps were corrupted raised here, outside any
+    # try, and took the whole run (every cloud lane included) down with it.
     try:
-        local.add(pt)
-        if pt[3] == "hex" or pt[3].startswith("hex:"):
-            if hex_box.add(pt) and len(pt) > 5 and pt[5] > 0 and pt[4][2] > 0:
-                hex_speed[0] += pt[4][2]
-                hex_speed[1] += pt[5]
+        if err:
+            local_points = prune(kept)
+        elif local_source == "ollama":
+            local_points = prune(kept + parse_ollama_journal(lines, state))
+        else:
+            local_points = prune(kept + parse_journal(lines, state))
     except Exception:
-        continue
-if not NO_LOCAL:
-    if not err:
-        since_floor = (max(0, min(scan_floor, now_ms - PRUNE_MS)) if not cursor
-                       else max(cached_since, now_ms - PRUNE_MS))
-        next_cache[JOURNAL_KEY] = {"journal": True, "cursor": new_cursor or cursor,
-                                   "since": since_floor,
-                                   "source": local_source, "state": state, "points": local_points}
-    elif jhit:
-        next_cache[JOURNAL_KEY] = jhit
+        state, local_points = {}, prune(kept if isinstance(kept, list) else [])
+    for pt in local_points:
+        try:
+            local.add(pt)
+        except Exception:
+            continue
+
+
+    for pt in scan(LOCAL_LEDGER, ledger_extract):
+        try:
+            local.add(pt)
+            if pt[3] == "hex" or pt[3].startswith("hex:"):
+                if hex_box.add(pt) and len(pt) > 5 and pt[5] > 0 and pt[4][2] > 0:
+                    hex_speed[0] += pt[4][2]
+                    hex_speed[1] += pt[5]
+        except Exception:
+            continue
+    if not NO_LOCAL:
+        if not err:
+            since_floor = (max(0, min(scan_floor, now_ms - PRUNE_MS)) if not cursor
+                           else max(cached_since, now_ms - PRUNE_MS))
+            next_cache[JOURNAL_KEY] = {"journal": True, "cursor": new_cursor or cursor,
+                                       "since": since_floor,
+                                       "source": local_source, "state": state, "points": local_points}
+        elif jhit:
+            next_cache[JOURNAL_KEY] = jhit
 
 
 # ── limits, straight off the records omarchy-agent-usage-update maintains ────
@@ -1767,7 +1773,7 @@ def probe_measured_at(agent, record=None):
 # cannot be measured says so (-1) instead of guessing: Grok writes its figure
 # once per Grok Bot launch, which is enough for R and not for a rate.
 SAMPLES_FILE = OUT_DIR / "limit-samples.jsonl"
-SAMPLE_MAX_AGE_MS = 40 * 86400_000     # a monthly window plus slack
+SAMPLE_MAX_AGE_MS = 63 * 86400_000     # two 30-day comparisons plus slack
 SAMPLE_MIN_GAP_MS = 5 * 60_000         # the collector ticks every few seconds
 RATE_WINDOW_MS = 120 * 60_000          # the rate is measured over 2h of samples
 RATE_WINDOW_SHARE = 0.10               # ... or a tenth of a short window (30 min of a 5h one)
@@ -1894,6 +1900,10 @@ def save_samples():
                 return
         except OSError:
             pass  # fall through to a full rewrite, which also repairs the file
+    if PACE.get("partial"):
+        # A failed append must never replace the archive with one active window.
+        print("burnbar: sample append failed, retaining history", file=sys.stderr)
+        return
     lines = []
     for key, points in PACE["samples"].items():
         for ts, pct, resets in points:
@@ -1910,6 +1920,155 @@ def save_samples():
         write_atomic(SAMPLES_FILE, "\n".join(lines) + "\n")
     except Exception:
         pass
+
+
+def day_number(ts):
+    return datetime.date.fromtimestamp(ts / 1000).toordinal()
+
+
+def add_history_point(db, key, point, last):
+    ts, pct, reset = point
+    prev = last.get(key)
+    if prev and ts <= prev[0]:
+        return
+    db.execute("INSERT INTO sample VALUES (?,?,?,?)", (key, ts, pct, reset))
+    last[key] = point
+    # A jump across a long gap might belong to another day. Exclude that
+    # interval from both usage and the amount of time observed.
+    if not prev or ts - prev[0] > 1800000 or reset < ts:
+        return
+    start, base, prior_reset = prev
+    if abs(reset - prior_reset) > GIFT_ID_SLACK_MS:
+        if not start <= prior_reset <= ts:
+            return
+        start, base = prior_reset, 0
+    if pct < base or start >= ts:
+        return
+    day = day_number(ts)
+    if day != day_number(start):
+        midnight = datetime.datetime.combine(datetime.date.fromordinal(day), datetime.time())
+        start = int(midnight.timestamp() * 1000)
+    db.execute("""INSERT INTO daily VALUES (?,?,?,?)
+                  ON CONFLICT(k,d) DO UPDATE SET used=used+excluded.used, span=span+excluded.span""",
+               (key, day, pct - base, ts - start))
+
+
+def comparisons(db, today):
+    # Compare closed local days only. Rates here describe measured time,
+    # never a prediction of what the missing hours might have consumed.
+    days = {}
+    for key, day, used, span in db.execute("SELECT * FROM daily WHERE d>=? AND d<?", (today-60, today)):
+        days.setdefault(key, {})[day] = (used, span)
+    out = {}
+    for key, series in days.items():
+        trend = []
+        for n in (1, 7, 30):
+            periods = []
+            for end in (today, today - n):
+                measured = [series[d] for d in range(end-n, end) if d in series]
+                span = sum(ms for _, ms in measured)
+                periods.append({"used": round(sum(p for p, _ in measured), 6) if span else -1,
+                                "hours": round(span / 3600000, 2), "days": len(measured)})
+            trend.append(periods)
+        out[key] = trend
+    return out
+
+
+def indexed_history(db, payload):
+    """JSONL remains authoritative. Rebuild once per day for pruning and on
+    replacement, truncation, timezone change or unexpected cursor movement."""
+    db.execute("CREATE TABLE IF NOT EXISTS cursor (stamp TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS sample (k TEXT,t INTEGER,p REAL,r INTEGER,PRIMARY KEY(k,t))")
+    db.execute("CREATE TABLE IF NOT EXISTS daily (k TEXT,d INTEGER,used REAL,span INTEGER,PRIMARY KEY(k,d))")
+    today = day_number(now_ms)
+    rec = db.execute("SELECT stamp FROM cursor").fetchone()
+    old = json.loads(rec[0]) if rec else {}
+    stat = SAMPLES_FILE.stat()
+    stamp = {"file": [stat.st_dev, stat.st_ino], "offset": stat.st_size, "mtime": stat.st_mtime_ns,
+             "day": today, "zone": [*time.tzname, time.timezone]}
+    same = all(old.get(k) == stamp[k] for k in ("file", "day", "zone"))
+    tail = []
+    if same and stat.st_size > old["offset"]:
+        with SAMPLES_FILE.open("rb") as fh:
+            fh.seek(max(0, old["offset"]-128))
+            same = fh.read(min(128, old["offset"])).hex() == old.get("tail")
+            if same:
+                tail = fh.readlines()
+    rebuild = not same or (not tail and old.get("mtime") != stamp["mtime"]) or stat.st_size < old.get("offset", 0)
+    last = {}
+    if tail:
+        for raw in tail:
+            try:
+                row = json.loads(raw)
+                key = str(row["key"])[:96]
+                point = int(row["ts"]), float(row["pct"]), int(row["resets"])
+                if key not in last:
+                    last[key] = db.execute("SELECT t,p,r FROM sample WHERE k=? ORDER BY t DESC LIMIT 1", (key,)).fetchone()
+                if (not 0 <= point[1] <= 1 or not now_ms - SAMPLE_MAX_AGE_MS <= point[0] <= latest_ok
+                        or (last[key] and point[0] < last[key][0])):
+                    rebuild = True
+                    break
+                add_history_point(db, key, point, last)
+            except MALFORMED:
+                rebuild = True
+                break
+    if rebuild:
+        # Only derived index rows are replaced. The archive is pruned by
+        # save_samples using a full, validated load.
+        db.execute("DELETE FROM sample")
+        db.execute("DELETE FROM daily")
+        last = {}
+        samples = load_samples()
+        for key, points in samples.items():
+            for p in points:
+                add_history_point(db, key, p, last)
+    else:
+        samples = {}
+        for name in READERS:
+            for row in payload[name].get("limits") or []:
+                key = name + "|" + str(row.get("label") or "")[:64]
+                reset = parse_iso_ms(row.get("resetsAt"))
+                if reset <= now_ms:
+                    continue
+                # Only this window plus the preceding reset is needed for
+                # gift detection, window inference, rate and the chart.
+                span = window_ms_for(row.get("label"), reset, 0) or SAMPLE_MAX_AGE_MS
+                start = reset - max(span, 32 * 86400000 if "month" in key.lower() else span) - GIFT_ID_SLACK_MS
+                prior = db.execute("SELECT t,p,r FROM sample WHERE k=? AND t<? ORDER BY t DESC LIMIT 1",
+                                   (key, start)).fetchone()
+                rows = db.execute("SELECT t,p,r FROM sample WHERE k=? AND t>=? ORDER BY t", (key, start))
+                samples[key] = ([prior] if prior else []) + list(rows)
+    if rebuild or tail:
+        with SAMPLES_FILE.open("rb") as fh:
+            fh.seek(max(0, stat.st_size - 128))
+            stamp["tail"] = fh.read(128).hex()
+        db.execute("DELETE FROM cursor")
+        db.execute("INSERT INTO cursor VALUES (?)", (json.dumps(stamp),))
+    payload["historyRead"] = "rebuild" if rebuild else "append" if tail else "cached"
+    payload["comparisons"] = comparisons(db, today)
+    PACE["partial"] = not rebuild
+    return samples
+
+
+def history_for(payload):
+    payload["comparisons"] = {}
+    if not SAMPLES_FILE.is_file():
+        return {}
+    path = OUT_DIR / "quota-index.sqlite"
+    try:
+        if not path.exists():
+            path.touch(mode=0o600, exist_ok=False)
+        db = sqlite3.connect(path, timeout=0.2)
+        try:
+            with db:
+                return indexed_history(db, payload)
+        finally:
+            db.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, OverflowError) as exc:
+        print("burnbar: history index unavailable (%s)" % type(exc).__name__, file=sys.stderr)
+        payload["historyRead"] = "fallback"
+        PACE["partial"] = False
+        return load_samples()
 
 
 def recent_rate_per_hour(points, window_ms=0):
@@ -2011,7 +2170,7 @@ def pace_for(row, key, live, rebase_at=0):
     # play that role: it moves every time the percentage does.
     out = {"windowMs": 0, "resetsMs": 0, "elapsed": -1, "ratio": -1, "allowancePerHour": -1,
            "ratePerHour": -1, "projected": -1, "dryAt": 0, "backOnPaceAt": 0,
-           "todayUsed": -1, "todayAllowance": -1, "overDaily": False,
+           "todayUsed": -1, "todayAllowance": -1, "todayRemaining": -1, "overDaily": False,
            # Today's share of what is left, and when to put this subscription
            # down so tomorrow still has its own.
            "todayCeiling": -1, "stopInMs": -1, "stopAtMs": 0, "recoverInMs": -1,
@@ -2102,18 +2261,30 @@ def pace_for(row, key, live, rebase_at=0):
     if window >= DAILY_MIN_WINDOW_MS:
         # After a gift, today starts at the gift: midnight's figure belongs to
         # the plan that was wiped.
-        midnight = max(local_midnight_ms(), out["giftAt"])
-        before = [p for p in points if p[0] <= midnight and abs(p[2] - resets) <= GIFT_ID_SLACK_MS]
-        if before:
-            at_midnight = before[-1][1]
-            out["todayUsed"] = max(0.0, pct - at_midnight)
-            left_then = max(1.0, (resets - midnight) / 3600_000.0)
-            # An even pace spends today the 24-hour share of what was left.
-            out["todayAllowance"] = max(0.0, (1.0 - at_midnight) * min(1.0, 24.0 / left_then))
-            out["overDaily"] = out["todayUsed"] > out["todayAllowance"] > 0
+        midnight = local_midnight_ms()
+        tomorrow = datetime.datetime.fromtimestamp(midnight / 1000) + datetime.timedelta(days=1)
+        end = min(resets, int(tomorrow.timestamp() * 1000))
+        start = max(midnight, resets - window, out["giftAt"])
+        before = [p for p in points if start - 1800000 <= p[0] <= start
+                  and abs(p[2] - resets) <= GIFT_ID_SLACK_MS]
+        # A new window starts at zero. A plan change or a missing midnight
+        # reading cannot establish a baseline for an existing window.
+        baseline = (0.0 if start == resets - window and not out["rebaseAt"]
+                    else before[-1][1] if before else None)
+        if baseline is not None and start <= now_ms:
+            out["todayUsed"] = max(0.0, pct - baseline)
+            out["todayAllowance"] = max(0.0, (1.0 - baseline) * (end - start) / (resets - start))
+            out["todayRemaining"] = max(0.0, out["todayAllowance"] - out["todayUsed"])
+            out["overDaily"] = out["todayUsed"] > out["todayAllowance"] + 1e-9
             # Already past today's share: the allowance accrues again at
             # todayCeiling per 24 hours, so that is how long being square takes.
             ceiling = out["todayCeiling"]
+            # An estimate for tomorrow cannot be a pause for today.
+            out.update(stopInMs=-1, stopAtMs=0)
+            if rate is not None and rate > 0.0005 and out["todayRemaining"] > 0:
+                duration = int(out["todayRemaining"] / rate * 3600000)
+                if 0 < duration < end - now_ms - 60000:
+                    out.update(stopInMs=duration, stopAtMs=now_ms + duration)
             if out["overDaily"] and ceiling > 0:
                 over = out["todayUsed"] - out["todayAllowance"]
                 recover = int((over / (ceiling / 24.0)) * 3600_000)
@@ -2168,6 +2339,9 @@ def with_pace(agent_payload, agent_name):
                      and live
                      and not (measured_at > 0 and measured_at <= last[0])
                      and now_ms - last[0] >= SAMPLE_MIN_GAP_MS)
+        if "limitsMeasuredAt" in agent_payload and (not measured_at or measured_at > now_ms + 60000
+                                                     or now_ms - measured_at > 900000):
+            continue
         if changed or fresh_gap:
             PACE["next"].append(json.dumps({"ts": now_ms, "key": key, "pct": stored, "resets": resets}))
     return agent_payload
@@ -2947,65 +3121,340 @@ def hex_fleet(state):
     }
 
 
-hex_state = hex_probe()
-hex_fleet_stats = hex_fleet(hex_state) if HEX_URL else {}
-hex_models = {(k[4:] if k.startswith("hex:") else k): v for k, v in hex_box.by_model.items()}
+def collect_box():
+    hex_state = hex_probe()
+    stats = hex_fleet(hex_state) if HEX_URL else {}
+    if hex_probe_fresh:
+        try:
+            write_atomic(HEX_PROBE_FILE, json.dumps(hex_state, allow_nan=False))
+            if hex_new_sample:
+                line = json.dumps(hex_new_sample, allow_nan=False) + "\n"
+                if HEX_SAMPLES_FILE.exists():
+                    with open(HEX_SAMPLES_FILE, "a") as fh:
+                        fh.write(line)
+                else:
+                    write_atomic(HEX_SAMPLES_FILE, line)
+                if HEX_SAMPLES_FILE.stat().st_size > 400_000:     # keep only what the window can still use
+                    keep = HEX_SAMPLES_FILE.read_text(errors="replace").splitlines()[-4000:]
+                    write_atomic(HEX_SAMPLES_FILE, "\n".join(keep) + "\n")
+        except (OSError, ValueError):
+            pass  # only costs one extra probe next run
 
-refresh_kimi_plan()
-refresh_kimi_usage()
-PACE["samples"] = load_samples()
-all_burn = claude.total + codex.total + grok.total + kimi.total + zcode.total + agy.total + local.total
-payload = {
-    "generatedAt": now_ms,
-    "windowMinutes": WINDOW_MIN,
-    "bucketMinutes": BUCKET_MS / 60_000,
-    "bucketCount": BUCKETS,
-    "buckets": buckets,
-    "claude": with_pace(with_limits(claude.payload(), "claude"), "claude"),
-    "codex": with_pace(with_limits(codex.payload(), "codex"), "codex"),
-    # Grok is a SNAPSHOT, not a live probe: nothing re-probes it, and Grok Bot
-    # writes "billing: fetched credits config" only when it starts (44 lines in
-    # six days on gus, 2026-09-18). Judging it by measurement age blanked the
-    # weekly row within 15 minutes and left it blank for days; its own billing
-    # window (resetsAt) is what says whether the figure still describes now.
-    "grok": with_pace(dict(with_grok_limits(grok.payload()), limitsLive=False,
-                           lastWriteAt=GROK_NEWEST["ms"]), "grok"),
-    "kimi": with_pace(with_kimi_plan(kimi.payload()), "kimi"),
-    # Zcode is burn-only: no plan meter is read (Z.ai's quota endpoint is
-    # undocumented and not probed), so there are no limits rows and no pace.
-    # limitsLive false keeps the panel from demanding a measurement time for
-    # figures that were never claimed to exist.
-    "zcode": with_pace(dict(zcode.payload(), limitsLive=False), "zcode"),
-    "agy": with_pace(with_agy_limits(agy.payload()), "agy"),
-    # Local tokens over the same exact window, and the share of everything
-    # that burned on this machine which never went to a frontier model.
-    "local": dict(local.payload(), available=local_available, reason=local_reason,
-                  host=METER_HOST, unit=METER_UNIT),
-    "offloadShare": (local.total / all_burn) if all_burn > 0 else 0,
-    # hex's own numbers. Its tokens are already inside `local` and `offloadShare`
-    # above; `share` is just the part of everything burned that went to hex.
-    "hex": dict(hex_box.payload(), byModel=hex_models, share=(hex_box.total / all_burn) if all_burn > 0 else 0,
-                tokPerSec=round(hex_speed[0] * 1000 / hex_speed[1], 1) if hex_speed[1] > 0 else 0,
-                box={k: v for k, v in hex_state.items() if k not in ("url", "inv", "usage")}, fleet=hex_fleet_stats,
-                all=hex_state.get("usage") or {}),
-    # Which agents this machine actually uses. The strip hides the rest.
-    "presence": {
-        "claude": claude_present,
-        "codex": codex_present,
-        "grok": grok_present,
-        "kimi": kimi_present,
-        "zcode": zcode_present,
-        "agy": agy_present,
-    },
-}
+    return {"box": {k: v for k, v in hex_state.items() if k not in ("url", "inv", "usage")},
+            "fleet": stats, "all": hex_state.get("usage") or {}}
 
 
-# Who is signed in, per subscription. Zcode has no documented identity file, so
-# its card stays quiet rather than guess.
-for _name, _reader in (("claude", claude_account), ("codex", codex_account), ("grok", grok_account),
-                       ("kimi", kimi_account), ("zcode", lambda: ("", "")), ("agy", agy_account)):
-    payload[_name]["accountLabel"], payload[_name]["accountDetail"] = safe_account(_reader)
+def collect_claude():
+    scan_claude()
+    seen = agent_present(CLAUDE_ROOT, lambda n: n.endswith(".jsonl"))
+    return {"claude": with_limits(claude.payload(), "claude"), "kimi": kimi.payload(),
+            "presence": {"claude": seen, "kimi": kimi_seen or kimi.total > 0}}
 
+
+def collect_kimi():
+    # Kimi and Claude share transcripts but never wait on each other's APIs.
+    refresh_kimi_plan()
+    refresh_kimi_usage()
+    return {"quota": with_kimi_plan({}), "configured": kimi_configured()}
+
+
+def collect_codex():
+    scan_codex()
+    seen = agent_present(CODEX_ROOT, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"))
+    return {"codex": with_limits(codex.payload(), "codex"), "presence": {"codex": seen}}
+
+
+def collect_grok():
+    scan_grok_sessions()
+    seen = (agent_present(GROK_ROOT, lambda n: n == "updates.jsonl")
+            or GROK_LOG.is_file() or bool(grok_app_usage()))
+    return {"grok": dict(with_grok_limits(grok.payload()), limitsLive=False,
+                         lastWriteAt=GROK_NEWEST["ms"]), "presence": {"grok": seen}}
+
+
+def collect_zcode():
+    scan_zcode()
+    seen = agent_present(ZCODE_ROOT, lambda n: n.startswith("model-io-") and n.endswith(".jsonl"))
+    return {"zcode": dict(zcode.payload(), limitsLive=False),
+            "presence": {"zcode": seen or bool(zcode_ids)}}
+
+
+def collect_agy():
+    scan_agy()
+    seen = agent_present(AGY_ROOT, lambda n: n == "transcript.jsonl") or agy.total > 0 or agy_usage_present()
+    return {"agy": with_agy_limits(agy.payload()), "presence": {"agy": seen}}
+
+
+def collect_local():
+    scan_local()
+    models = {(k[4:] if k.startswith("hex:") else k): v for k, v in hex_box.by_model.items()}
+    speed = round(hex_speed[0] * 1000 / hex_speed[1], 1) if hex_speed[1] > 0 else 0
+    return {"local": dict(local.payload(), available=local_available, reason=local_reason,
+                          host=METER_HOST, unit=METER_UNIT),
+            "hex": dict(hex_box.payload(), byModel=models, tokPerSec=speed)}
+
+
+READERS = {"claude": claude_account, "codex": codex_account, "grok": grok_account,
+           "kimi": kimi_account, "zcode": lambda: ("", ""), "agy": agy_account}
+JOBS = {"claude": collect_claude, "codex": collect_codex, "grok": collect_grok,
+        "kimi": collect_kimi, "zcode": collect_zcode, "agy": collect_agy,
+        "local": collect_local, "box": collect_box}
+
+
+def run_source(name):
+    data = JOBS[name]()
+    if name in READERS:
+        account = data["quota" if name == "kimi" else name]
+        account["accountLabel"], account["accountDetail"] = safe_account(READERS[name])
+        if PEER and name in ("codex", "claude"):
+            # A shared email can belong to multiple workspaces. Bind the
+            # match to the workspace without exporting its identifier.
+            if name == "codex":
+                info = read_json_object(CODEX_AUTH_FILE).get("tokens")
+                field = "account_id"
+            else:
+                info = read_json_object(CLAUDE_ACCOUNT_FILE).get("oauthAccount")
+                field = "organizationUuid"
+            scope = info.get(field) if isinstance(info, dict) else ""
+            if isinstance(scope, str) and scope:
+                account["_scope"] = hmac.new(bytes.fromhex(PEER["key"]), scope.encode(), hashlib.sha256).hexdigest()
+    return data
+
+
+def save_scan_cache():
+    try:
+        write_atomic(CACHE_FILE, json.dumps({"v": CACHE_VERSION, "files": next_cache}, allow_nan=False))
+    except (OSError, ValueError):
+        pass  # a cache miss only slows the next run
+
+
+def child_source(name, output):
+    global CACHE_FILE, cache
+    # The controller owns the main lock and the only writes to history.
+    _lock_fh.close()
+    os.setsid()
+    signal.alarm(15)
+    try:
+        with open(OUT_DIR / (name + ".lock"), "a") as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            scan = name not in ("kimi", "box", "peer")
+            if scan:
+                path = OUT_DIR / ("scan-" + name + ".json")
+                # Seed from the shared cache to preserve Zcode retention and journal cursors.
+                if path.exists():
+                    CACHE_FILE = path
+                cache = load_cache()
+                CACHE_FILE = path
+            data = run_source(name)
+            if scan or name == "box":
+                data["buckets"] = buckets
+            if scan:
+                if not CACHE_FILE.exists() or next_cache != cache:
+                    save_scan_cache()
+            json.dump(data, output, allow_nan=False)
+            output.flush()
+    except Exception as exc:
+        print("burnbar: %s failed (%s)" % (name, type(exc).__name__), file=sys.stderr)
+        os._exit(1)
+    os._exit(0)
+
+
+def independent_sources():
+    # Fork before any network activity. Each child has a private snapshot of
+    # the bucket grid, so an unfinished scan cannot leak partial totals.
+    pending, results = {}, {}
+    deadline = time.monotonic() + 4
+    for name in JOBS:
+        handle = tempfile.TemporaryFile(mode="w+")
+        try:
+            pid = os.fork()
+        except OSError:
+            handle.close()
+            continue
+        if not pid:
+            child_source(name, handle)
+        pending[pid] = (name, handle)
+    while pending:
+        for pid, (name, handle) in list(pending.items()):
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if not done:
+                if time.monotonic() < deadline:
+                    continue
+                # Children own a process group, including SSH and journalctl.
+                try:
+                    os.killpg(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            elif status == 0:
+                handle.seek(0)
+                result = json.load(handle)
+                for dest, part in zip(buckets, result.pop("buckets", [])):
+                    for lane, value in part.items():
+                        if lane != "t":
+                            dest[lane] += value
+                results[name] = result
+            handle.close()
+            del pending[pid]
+        if pending:
+            time.sleep(0.01)
+    return results
+
+
+def assemble(results, previous):
+    data = {"generatedAt": now_ms, "windowMinutes": WINDOW_MIN, "bucketMinutes": BUCKET_MS / 60_000,
+            "bucketCount": BUCKETS, "buckets": buckets, "presence": {}, "delayed": []}
+    for name in ("claude", "codex", "grok", "agy", "zcode", "local"):
+        result = results.get(name, {})
+        data["presence"].update(result.get("presence", {}))
+        for lane in (("claude", "kimi") if name == "claude" else ("local", "hex") if name == "local" else (name,)):
+            data[lane] = result.get(lane) or Agent(lane).payload()
+    data["kimi"].update(results.get("kimi", {}).get("quota", {}))
+    data["presence"]["kimi"] = bool(data["presence"].get("kimi") or results.get("kimi", {}).get("configured"))
+    data["hex"].update(results.get("box", {}))
+    for name in JOBS:
+        if name in results:
+            continue
+        data["delayed"].append(name)
+        if name in READERS:
+            last = previous.get(name) or {}
+            data["presence"][name] = bool((previous.get("presence") or {}).get(name) or data["presence"].get(name))
+            for k in ("limits", "limitsMeasuredAt", "limitsLive", "accountLabel", "accountDetail", "planTier"):
+                if k in last:
+                    data[name][k] = last[k]
+            data[name]["limitsStatus"] = "Delayed, retrying"
+        elif name == "local":
+            data["local"].update(available=False, reason="Delayed, retrying")
+    total = sum(data[k]["total"] for k in (*READERS, "local"))
+    data["offloadShare"] = data["local"]["total"] / total if total else 0
+    data["hex"]["share"] = data["hex"]["total"] / total if total else 0
+    return data
+
+
+def peer_settings():
+    path = OUT_DIR / "peer.json"
+    try:
+        if path.is_symlink() or path.stat().st_mode & 0o077 or path.stat().st_uid != os.getuid():
+            return None
+        config = read_json_object(path)
+        if (re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,126}", config.get("host", ""))
+                and re.fullmatch(r"[a-f0-9]{64}", config.get("key", ""))):
+            return config
+    except (TypeError, OSError):
+        pass
+    return None
+
+
+def peer_read():
+    # Pull only a bounded file over an existing trusted SSH connection.
+    # Cache failures as well as successes to avoid a retry storm offline.
+    path = OUT_DIR / "peer-cache.json"
+    cached = read_json_object(path)
+    host = PEER["host"]
+    if cached.get("host") != host:
+        cached = {}
+    if type(cached.get("checked")) is int and 0 <= now_ms - cached["checked"] < 60000:
+        return cached
+    cached.update(host=host, checked=now_ms, online=False)
+    try:
+        cmd = ["ssh", "-nT", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+               "-oConnectTimeout=2", "-oClearAllForwardings=yes", "-oForwardAgent=no",
+               host, 'head -c 32768 "${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/burnbar/quota-share.json"']
+        data = json.loads(subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                         timeout=2.5).stdout)
+        if isinstance(data, dict):
+            cached.update(online=True, readings=data)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    write_atomic(path, json.dumps(cached))
+    return cached
+
+
+def quota_record(name, agent, secret):
+    # No names, emails, credentials, machine activity or free text in the
+    # export. Bind the digest to provider, organization, plan and window.
+    email = str(agent.get("accountLabel") or "").strip().casefold()
+    if len(email) >= 80 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        return None
+    if name in ("codex", "claude") and not agent.get("_scope"):
+        return None
+    identity = [name, email, agent.get("accountDetail") or "", agent.get("planTier") or "", agent.get("_scope")]
+    def digest(value):
+        return hmac.new(secret, json.dumps(value).encode(), hashlib.sha256).hexdigest()
+    rows = {}
+    for row in agent.get("limits") or []:
+        reset, pct = parse_iso_ms(row.get("resetsAt")), row.get("percent")
+        label = row.get("label")
+        if not label or reset <= now_ms or type(pct) not in (int, float) or not 0 <= pct <= 1:
+            return None
+        key = digest([name, label])
+        if key in rows:
+            return None
+        rows[key] = [reset, pct]
+    if not rows:
+        return None
+    return {"id": digest(identity), "at": agent.get("limitsMeasuredAt") or 0, "rows": rows}
+
+
+def merge_quota(agent, local, remote):
+    if not isinstance(remote, dict) or local["id"] != remote.get("id") or not local["at"]:
+        return False
+    at, rows = remote.get("at"), remote.get("rows")
+    if (type(at) is not int or not 0 <= now_ms - at <= 900000 or at <= local["at"]
+            or not isinstance(rows, dict) or rows.keys() != local["rows"].keys()):
+        return False
+    values = []
+    for key, (reset, pct) in local["rows"].items():
+        pair = rows[key]
+        if (not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
+                or pair[0] <= now_ms or abs(pair[0] - reset) > 60000
+                or type(pair[1]) not in (int, float) or not 0 <= pair[1] <= 1):
+            return False
+        values.append(pair[1])
+    for row, pct in zip(agent["limits"], values):
+        row["percent"] = pct
+    agent.update(limitsMeasuredAt=at, limitsLive=True, limitsStatus="", limitsHelp="", limitsInfo=False)
+    return True
+
+
+def synchronize(data, peer, config):
+    secret = bytes.fromhex(config["key"])
+    data["sync"] = {"online": peer.get("online") is True, "used": []}
+    exported = {}
+    incoming = peer.get("readings")
+    for name in READERS:
+        agent = data[name]
+        if name in data["delayed"] or agent.get("limitsLive") is not True or agent.get("limitsStatus"):
+            continue
+        record = quota_record(name, agent, secret)
+        if not record:
+            continue
+        if 0 <= now_ms - record["at"] <= 900000:
+            exported[name] = record
+        if isinstance(incoming, dict) and merge_quota(agent, record, incoming.get(name)):
+            data["sync"]["used"].append(name)
+    # Export exclusively the original measurements. A peer value cannot bounce
+    # back as a new reading, even if the remote machine goes offline.
+    path = OUT_DIR / "quota-share.json"
+    if not path.exists() or read_json_object(path) != exported:
+        write_atomic(path, json.dumps(exported))
+
+
+PEER = peer_settings() if INDEPENDENT else None
+if PEER:
+    JOBS["peer"] = peer_read
+results = independent_sources() if INDEPENDENT else {name: run_source(name) for name in JOBS}
+payload = assemble(results, read_json_object(OUT_FILE) if len(results) < len(JOBS) else {})
+if PEER:
+    try:
+        synchronize(payload, results.get("peer", {}), PEER)
+    except OSError:
+        payload["sync"] = {"online": False, "used": []}
+PACE["samples"] = history_for(payload)
+for _name in READERS:
+    _agent = payload[_name]
+    _agent.pop("_scope", None)
+    if _name not in payload["delayed"]:
+        with_pace(_agent, _name)
 
 # allow_nan=False: a NaN would serialise as a bare NaN token, which is not JSON
 # and would leave the widget holding whatever it parsed last.
@@ -3013,26 +3462,8 @@ try:
     write_atomic(OUT_FILE, json.dumps(payload, allow_nan=False))
 except OSError as e:
     sys.exit("burnbar-collect: cannot write %s: %s" % (OUT_FILE, e.strerror or e))
-try:
-    write_atomic(CACHE_FILE, json.dumps({"v": CACHE_VERSION, "files": next_cache}, allow_nan=False))
-except (OSError, ValueError):
-    pass  # the cache is an optimisation; losing it only costs one slow run
-
-if hex_probe_fresh:
-    try:
-        write_atomic(HEX_PROBE_FILE, json.dumps(hex_state, allow_nan=False))
-        if hex_new_sample:
-            line = json.dumps(hex_new_sample, allow_nan=False) + "\n"
-            if HEX_SAMPLES_FILE.exists():
-                with open(HEX_SAMPLES_FILE, "a") as fh:
-                    fh.write(line)
-            else:
-                write_atomic(HEX_SAMPLES_FILE, line)
-            if HEX_SAMPLES_FILE.stat().st_size > 400_000:     # keep only what the window can still use
-                keep = HEX_SAMPLES_FILE.read_text(errors="replace").splitlines()[-4000:]
-                write_atomic(HEX_SAMPLES_FILE, "\n".join(keep) + "\n")
-    except (OSError, ValueError):
-        pass  # only costs one extra probe next run
+if not INDEPENDENT:
+    save_scan_cache()
 
 # The percentage samples the pace maths reads next run. Written after the
 # payload: a sample the widget never saw is worse than one written a tick late.

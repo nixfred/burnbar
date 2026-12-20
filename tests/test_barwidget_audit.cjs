@@ -336,6 +336,7 @@ function evalWorstPace(opts) {
     Qt: { lighter: c => c + ':light', formatDateTime: () => '4:40 PM' },
     focusOk: opts.focusOk || (() => true),
     liveFor: opts.liveFor || (() => null),
+    snapshotOutrun: opts.snapshotOutrun || (() => false),
     claudeSessionHeat: opts.heat || { hot: false, stage: 0, resetsMs: 0 },
     worstSessionHeat: opts.heat || { hot: false, stage: 0, resetsMs: 0, agent: '' },
   };
@@ -638,7 +639,7 @@ test('BAR-9: tooltips distinguish stale, expired, missing reset and snapshot rea
   for (const fn of ['compact', 'windowLabel', 'accountLine', 'quotaText', 'adviceLines', 'sessionTipLine', 'standingText',
     'liveFor', 'standingAt', 'subBurning', 'subName', 'subLimits', 'subMeta', 'isSessionLabel', 'sessionLimit',
     'sessionHeat', 'sessionHeatFor', 'primaryLimit', 'limitUsable', 'isSnapshot', 'snapshotOutrun', 'asOfText',
-    'paceLive', 'paceMargin', 'windowWord', 'spanWords', 'zoneTooltip', 'flamesTooltip',
+    'paceLive', 'windowWord', 'spanWords', 'zoneTooltip', 'flamesTooltip',
     'quotaShare', 'targetText', 'usageAdvice', 'calendarTime', 'resetTime', 'resetText']) {
     vm.runInContext(extractFn(fn), ctx);
   }

@@ -20,7 +20,7 @@ function extract(name) {
   }
   throw new Error('unbalanced braces in ' + name);
 }
-for (const f of ['paceLive', 'paceMargin', 'paceFlameState', 'flameGroups']) vm.runInContext(extract(f), ctx);
+for (const f of ['paceLive', 'paceFlameState', 'flameGroups']) vm.runInContext(extract(f), ctx);
 
 const HOUR = 3600e3, WEEK = 7 * 24 * HOUR;
 const NOW = 1_800_000_000_000;
@@ -28,10 +28,9 @@ const NOW = 1_800_000_000_000;
 const week = (used, gone) => ctx.paceLive(used, NOW + WEEK * (1 - gone), WEEK, NOW);
 const state = (used, gone) => ctx.paceFlameState(week(used, gone));
 
-test('the margin is fifteen points at the reset and closes to nothing at the rollover', () => {
-  assert.equal(ctx.paceMargin(0), 0.15);
-  assert.ok(Math.abs(ctx.paceMargin(0.5) - 0.075) < 1e-12);
-  assert.equal(ctx.paceMargin(1), 0);
+test('15% used four hours into a week agrees with the slow-down card', () => {
+  assert.equal(state(0.15, 4/168), 'fire');
+  assert.equal(state(0.15, 24/168), 'steady');
 });
 
 test('on the diagonal is a steady burn', () => {
@@ -47,18 +46,14 @@ test('above the margin is on fire, below it gone cold', () => {
   assert.equal(state(0.10, 0.50), 'cold');
 });
 
-test('one long session just after the reset stays on pace', () => {
-  // Ten hours in, 13% used: seven points ahead, inside a margin of fourteen.
-  assert.equal(state(0.13, 0.06), 'steady');
-});
-
-test('the same distance from the line is judged harder as the reset nears', () => {
-  // Ten points under: on pace in the first half of the week, cold near the end.
-  assert.equal(state(0.20, 0.30), 'steady');
+test('the flame follows the same grace and bank as the card', () => {
+  assert.equal(state(0.13, 0.06), 'fire');
+  assert.equal(state(0.20, 0.30), 'cold');
   assert.equal(state(0.80, 0.90), 'cold');
-  // Ten points over: on pace early, on fire late.
-  assert.equal(state(0.40, 0.30), 'steady');
+  assert.equal(state(0.40, 0.30), 'fire');
   assert.equal(state(0.95, 0.85), 'fire');
+  assert.equal(state(0.609, 0.6), 'steady');
+  assert.equal(state(0.595, 0.6), 'steady');
 });
 
 test('a spent plan is on fire even when the clock is nearly out', () => {

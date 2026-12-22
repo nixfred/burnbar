@@ -27,7 +27,9 @@ Grok:    ~/.grok/sessions/**/updates.jsonl   _meta.totalTokens is the running
          transcript store beside the Grok Bot app process).
          Per-prompt burn is estimated as
          max(totalTokens)-min(totalTokens) within that prompt; flat prompts
-         contribute nothing. Plan limits come from the latest
+         contribute nothing. Newer sessions write
+         ~/.grok/agent-host/sessions/<id>/usage.json instead, with exact
+         counts per finished turn. Plan limits come from the latest
          "billing: fetched credits config" line in ~/.grok/logs/unified.jsonl
          (same source pi.agents uses), falling back to agents/usage/grok.json.
 
@@ -101,6 +103,8 @@ AGY_DIR = Path(os.environ.get("AGY_DIR") or HOME / ".gemini" / "antigravity-cli"
 AGY_ROOT = AGY_DIR / "brain"
 GROK_HOME = Path(os.environ.get("GROK_HOME") or HOME / ".grok")
 GROK_ROOT = GROK_HOME / "sessions"
+# Newer Grok sessions leave no updates.jsonl; their ledger is one usage.json each.
+GROK_HOST_ROOT = GROK_HOME / "agent-host" / "sessions"
 GROK_LOG = GROK_HOME / "logs" / "unified.jsonl"
 # The Grok Bot desktop app keeps its own store and never writes ~/.grok/logs:
 # each slice is one JSON file whose name is the base32 of its key, and the
@@ -1161,8 +1165,8 @@ def grok_points_from_updates(path):
 GROK_NEWEST = {"ms": 0}
 
 
-def scan_grok(path):
-    """Cache-aware Grok updates.jsonl reader (full reparse when the file moves)."""
+def scan_grok(path, read_points=grok_points_from_updates):
+    """Cache-aware Grok session reader (full reparse when the file moves)."""
     try:
         st = path.stat()
     except OSError:
@@ -1177,7 +1181,7 @@ def scan_grok(path):
         next_cache[key] = hit
         return hit["points"]
     try:
-        points = grok_points_from_updates(path)
+        points = read_points(path)
         tail = read_tail(path, st.st_size)
     except Exception:
         next_cache.pop(key, None)
@@ -1187,10 +1191,47 @@ def scan_grok(path):
     return points
 
 
+def grok_points_from_ledger(path):
+    """One point per finished turn in an agent-host usage.json. inputTokens
+    includes the cached reads (and any cache write), so both come back out:
+    heat is fresh + cache write + output, as in every other lane.
+    reasoningTokens is already inside outputTokens."""
+    ledger = json.loads(path.read_text(errors="replace"))
+    turns = ledger.get("turns") if isinstance(ledger, dict) else None
+    points = []
+    for turn in turns if isinstance(turns, list) else []:
+        if not isinstance(turn, dict):
+            continue
+        # Nanosecond stamps: python before 3.11 only reads up to microseconds.
+        ts = parse_ts(re.sub(r"(\.\d{6})\d+", r"\1", str(turn.get("endedAt") or "")))
+        bundle, out, read, write = (count(turn.get(k)) for k in (
+            "inputTokens", "outputTokens", "cachedReadTokens", "cacheCreationTokens"))
+        if ts is None or None in (bundle, out, read, write):
+            continue
+        fresh = max(0, bundle - read - write)
+        if fresh + write + out + read == 0:
+            continue
+        model = turn.get("primaryModelId")
+        model = model[:64] if isinstance(model, str) and model else "grok"
+        points.append([ts, fresh + write + out, str(turn.get("turnId") or "")[:64], model,
+                       [fresh, write, out, read]])
+    return prune(points)
+
+
 grok = Agent("grok")
 def scan_grok_sessions():
     touched = set()
+    ledgers = set()
+    for f in walk(GROK_HOST_ROOT, lambda n: n == "usage.json"):
+        for pt in scan_grok(f, grok_points_from_ledger):
+            ledgers.add(f.parent.name)
+            emit_note("grok", pt, f)
+            if grok.add(pt):
+                touched.add(f)
     for f in walk(GROK_ROOT, lambda n: n == "updates.jsonl"):
+        # A session with both records counts once, from the exact one.
+        if f.parent.name in ledgers:
+            continue
         for pt in scan_grok(f):
             emit_note("grok", pt, f)
             try:
@@ -1622,6 +1663,7 @@ if EMIT:
     claude_present = agent_present(CLAUDE_ROOT, lambda n: n.endswith(".jsonl"))
     codex_present = agent_present(CODEX_ROOT, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"))
     grok_present = (agent_present(GROK_ROOT, lambda n: n == "updates.jsonl")
+                    or agent_present(GROK_HOST_ROOT, lambda n: n == "usage.json")
                     or GROK_LOG.is_file() or bool(grok_app_usage()))
     zcode_present = (agent_present(ZCODE_ROOT, lambda n: n.startswith("model-io-") and n.endswith(".jsonl"))
                      or bool(zcode_ids))
@@ -3478,6 +3520,7 @@ def collect_codex():
 def collect_grok():
     scan_grok_sessions()
     seen = (agent_present(GROK_ROOT, lambda n: n == "updates.jsonl")
+            or agent_present(GROK_HOST_ROOT, lambda n: n == "usage.json")
             or GROK_LOG.is_file() or bool(grok_app_usage()))
     return {"grok": dict(with_grok_limits(grok.payload()), limitsLive=False,
                          lastWriteAt=GROK_NEWEST["ms"]),

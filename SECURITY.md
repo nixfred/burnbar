@@ -11,6 +11,7 @@ file under:
 
 - `~/.claude/projects/**/*.jsonl`: your complete Claude Code conversations
 - `~/.grok/sessions/**/updates.jsonl` and `~/.grok/logs/unified.jsonl`: Grok Build/CLI session updates and billing snapshots
+- `~/.grok/agent-host/sessions/*/usage.json`: per-turn Grok token counts, no conversation text
 - `~/.config/Grok Bot/sand-client-persistence` (`GROK_BOT_STORE` overrides): the Grok Bot desktop app store, read for its `weekly-usage.cache` slice (weekly quota percent, reset time, and plan name)
 - `~/.codex/sessions/**/rollout-*.jsonl`: your complete Codex sessions
 - `~/.zcode/cli/rollout/model-io-*.jsonl`: your complete Zcode model input/output

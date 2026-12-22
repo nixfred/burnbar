@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Grok sessions that record usage in `~/.grok/agent-host/sessions/<id>/usage.json`
+  now count, on this machine and on every machine in `sources`. They showed as
+  zero because only `updates.jsonl` was read. These are exact per-turn counts.
+
 ## 3.3.0 (2026-12-19)
 
 ### Other machines (`sources`, PR #10 by @ianswope)

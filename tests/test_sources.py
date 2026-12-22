@@ -84,6 +84,18 @@ class SourcesTests(unittest.TestCase):
         day.mkdir(parents=True, exist_ok=True)
         (day / "rollout-x.jsonl").write_text("\n".join(lines) + "\n")
 
+    def write_grok_ledger(self, machine, turns, session="sess-1"):
+        d = self.home(machine) / ".grok" / "agent-host" / "sessions" / session
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "usage.json").write_text(json.dumps({"sessionId": session, "turns": turns}))
+
+    def grok_turn(self, ago_ms, tid, **kw):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime((self.now - ago_ms) / 1000))
+        return dict({"turnId": tid, "endedAt": stamp + ".103668656+00:00",
+                     "inputTokens": 1000, "cachedReadTokens": 700, "cacheCreationTokens": 0,
+                     "outputTokens": 50, "reasoningTokens": 40, "totalTokens": 1050,
+                     "primaryModelId": "grok-4.7"}, **kw)
+
     def env(self, machine="laptop"):
         env = dict(os.environ,
                    HOME=str(self.home(machine)),
@@ -167,6 +179,34 @@ class SourcesTests(unittest.TestCase):
         d = self.collect("server")
         self.assertEqual(d["kimi"]["total"], 710)
         self.assertEqual(d["claude"]["total"], 0)
+
+    def test_grok_agent_host_ledger_counts_here_and_on_a_source(self):
+        self.write_grok_ledger("laptop", [self.grok_turn(60_000, "t1")])
+        self.write_grok_ledger("server", [self.grok_turn(50_000, "t2"),
+                                          self.grok_turn(20 * 3600_000, "old")])
+        g = self.collect("server")["grok"]
+        self.assertEqual((g["total"], g["turns"], g["sessions"]), (700, 2, 2))
+        self.assertEqual(g["split"], {"input": 600, "cacheWrite": 0, "output": 100, "cacheRead": 1400})
+        self.assertEqual(g["byModel"], {"grok-4.7": 700})
+
+    def test_a_grok_session_with_both_records_counts_once(self):
+        self.write_grok_ledger("laptop", [self.grok_turn(60_000, "t1")], session="both")
+        d = self.home("laptop") / ".grok" / "sessions" / "proj" / "both"
+        d.mkdir(parents=True)
+        rows = [{"params": {"_meta": {"promptId": "p", "totalTokens": n,
+                                      "turnStartMs": self.now - 60_000}}} for n in (100, 900)]
+        (d / "updates.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
+        g = self.collect()["grok"]
+        self.assertEqual((g["total"], g["turns"]), (350, 1))
+
+    def test_malformed_grok_ledger_rows_are_skipped(self):
+        self.write_grok_ledger("laptop", [None, {}, self.grok_turn(60_000, "bad", inputTokens=-1),
+                                          self.grok_turn(60_000, "bad2", endedAt="soon"),
+                                          self.grok_turn(60_000, "good")])
+        d = self.home("laptop") / ".grok" / "agent-host" / "sessions" / "broken"
+        d.mkdir()
+        (d / "usage.json").write_text("{half")
+        self.assertEqual(self.collect()["grok"]["total"], 350)
 
     def test_a_down_source_is_reported_and_counts_nothing(self):
         self.write_claude("laptop", [claude_turn(self.now - 60_000, "msg_l", 100)])

@@ -88,7 +88,7 @@ flowchart LR
 | **Antigravity (`agy`)** | `~/.gemini/antigravity-cli/brain/*/logs/transcript.jsonl` | Live via `omarchy-agent-usage-agy` + paused-token snapshot mode | Far-left electric-blue lane, tier/account label, Ultra 5-hour window support |
 | **Claude** | `~/.claude/projects/**/*.jsonl` (`message.id` final revision) | Live weekly + 5-hour session window | Left half of mirrored pair, hot 5-hour lockout priority |
 | **Codex** | `~/.codex/sessions/**/rollout-*.jsonl` (cumulative deltas) | Live weekly + 5-hour session window | Right half of mirrored pair, deduped against rate-limit refreshes |
-| **Grok** | `~/.grok/sessions/**/updates.jsonl` | Billing log + Grok Bot app store snapshot | Narrow lane + card, automatic plan-change detection |
+| **Grok** | `~/.grok/sessions/**/updates.jsonl`, `~/.grok/agent-host/sessions/*/usage.json` | Billing log + Grok Bot app store snapshot | Narrow lane + card, automatic plan-change detection |
 | **Kimi** | Claude transcripts filtered by `kimi-*` model id | Direct HTTPS `/usages` + `/me` when `KIMI_API_KEY` is set | Narrow lane + card, 5-minute backoff on empty/failed probes |
 | **Zcode** | `~/.zcode/cli/rollout/model-io-sess_*.jsonl` | Burn only (no public quota endpoint) | Narrow lane + card, ring-safe request-id retention |
 | **Shared Ollama (`hex`)** | Local ledger (`"source": "hex"`) + optional `hexUrl` (`/api/ps`, `/api/tags`, `/_meter/usage`) | Whole-box VRAM, warm models, swaps, multi-client tok/s | Dedicated `HEX` card (auto-merges with local lane when pointed at the same box) |
@@ -405,7 +405,9 @@ live:
   total, and counting `last_token_usage` counted it twice (13 times across 130
   rollouts on the development machine).
 - **Grok**: `~/.grok/sessions/**/updates.jsonl`, `_meta.totalTokens` rise per
-  `promptId` (estimate; Grok leaves no full API ledger). Weekly credits from
+  `promptId` (an estimate). Newer sessions keep exact per-turn counts in
+  `~/.grok/agent-host/sessions/<id>/usage.json`, which wins when a session has
+  both. Weekly credits from
   `~/.grok/logs/unified.jsonl` billing snapshots. The plan name (`SuperGrok
   Heavy`, shown as `Heavy plan`) is in the same snapshot; a change inside the
   week is noted on the card and the pace keeps the whole week but forgets the

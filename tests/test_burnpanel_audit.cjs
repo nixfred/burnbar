@@ -639,3 +639,11 @@ test('history preserves gaps and only flags light use with enough coverage', () 
   assert.equal(ctx.periodSummary(null,30).value, 'No data');
   assert.equal(ctx.periodSummary([{used:0,hours:24}],1).value, '0.0%');
 });
+
+test('secondary quota rows bind Repeater by length so tick/reload arrays do not re-wipe gauges', () => {
+  const listBlock = extractBlock(qml, 'id: windowsList');
+  assert.match(listBlock, /Repeater\s*\{[\s\S]*?model:\s*card\.windows\.length\b/);
+  assert.doesNotMatch(listBlock, /Repeater\s*\{[\s\S]*?model:\s*card\.windows\s*\n/);
+  assert.match(listBlock, /required property int index/);
+  assert.match(listBlock, /readonly property var limitRow:\s*index >= 0 && index < card\.windows\.length \? card\.windows\[index\] : null/);
+});

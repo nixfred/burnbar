@@ -2172,30 +2172,34 @@ Panel {
               width: windowsScroll.width
               spacing: Style.space(panel.cardsWrapped ? 3 : panel.tight(6, 4, 3))
               Repeater {
-                model: card.windows
+                // Bind by length so fresh arrays from panel.tick / history reloads
+                // update bindings in place instead of destroying and re-wiping gauges.
+                model: card.windows.length
                 delegate: ColumnLayout {
                   id: win
-                  required property var modelData
-                  readonly property bool unknown: panel.windowUnknown(card.agent, modelData)
-                  readonly property var reading: panel.windowLive(modelData, unknown)
-                  readonly property var v: panel.paceVerdict(modelData, unknown, reading)
+                  required property int index
+                  readonly property var limitRow: index >= 0 && index < card.windows.length ? card.windows[index] : null
+                  readonly property bool unknown: panel.windowUnknown(card.agent, limitRow)
+                  readonly property var reading: panel.windowLive(limitRow, unknown)
+                  readonly property var v: panel.paceVerdict(limitRow, unknown, reading)
                   Layout.fillWidth: true
                   spacing: 2
                   RowLayout {
                     Layout.fillWidth: true
                     spacing: Style.space(6)
-                    Body { text: panel.cardsWrapped ? panel.windowShort(modelData.label) : modelData.label; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                    Body { text: !win.limitRow ? "" : panel.cardsWrapped ? panel.windowShort(win.limitRow.label) : win.limitRow.label; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                     Caption {
                       text: {
                         void panel.tick
-                        if (win.unknown) return panel.svc && panel.svc.limitExpired(modelData) ? "Awaiting new usage" : "Usage unknown"
-                        var reset = panel.widget.resetTime(modelData)
+                        if (!win.limitRow) return ""
+                        if (win.unknown) return panel.svc && panel.svc.limitExpired(win.limitRow) ? "Awaiting new usage" : "Usage unknown"
+                        var reset = panel.widget.resetTime(win.limitRow)
                         return panel.cardsWrapped && reset > Date.now() ? "in " + panel.untilText(new Date(reset).toISOString())
                           : panel.widget.resetText(reset, Date.now(), true)
                       }
                     }
                     Body {
-                      text: win.unknown ? "--" : panel.widget.quotaShare(modelData.percent, false)
+                      text: win.unknown || !win.limitRow ? "--" : panel.widget.quotaShare(win.limitRow.percent, false)
                       color: win.unknown ? panel.dim : (win.v.word !== "" ? win.v.color : panel.foreground)
                       font.bold: true
                       Layout.preferredWidth: Style.space(38)
@@ -2204,7 +2208,7 @@ Panel {
                   }
                   BudgetGauge {
                     implicitHeight: Style.space(7)
-                    fraction: win.unknown ? 0 : Number(modelData.percent)
+                    fraction: win.unknown || !win.limitRow ? 0 : Number(win.limitRow.percent)
                     elapsed: win.reading ? win.reading.elapsed : -1
                     accent: win.unknown ? panel.dim : (win.v.word !== "" ? win.v.color : card.accent)
                   }

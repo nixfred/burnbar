@@ -259,7 +259,7 @@ test('the advice does not flap between two near-equal subs', () => {
 test('local is never a candidate, because it is never offered as one', () => {
   const build = widget.slice(widget.indexOf('function refreshGuidance('));
   const ids = build.slice(0, build.indexOf('guidance = guidePick'));
-  assert.match(ids, /\["claude", "codex", "grok", "kimi", "agy"\]/);
+  assert.match(ids, /\["claude", "codex", "grok", "kimi", "agy", "opencode"\]/);
   assert.doesNotMatch(ids, /"local"/);
 });
 

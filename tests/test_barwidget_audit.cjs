@@ -290,11 +290,11 @@ test('BAR-3 & BAR-12: codex/grok mirroring, energy, and laneBurn agree for every
     ['onClaudePulseChanged', 'showClaude'], ['onCodexPulseChanged', 'showCodex'],
     ['onGrokPulseChanged', 'showGrok'], ['onKimiPulseChanged', 'showKimi'],
     ['onZcodePulseChanged', 'showZcode'], ['onAgyPulseChanged', 'showAgy'],
-    ['onLocalPulseChanged', 'showLocal'],
+    ['onOpencodePulseChanged', 'showOpencode'], ['onLocalPulseChanged', 'showLocal'],
   ]) {
     assert.match(qml, new RegExp(sig + '\\(\\)\\s*\\{\\s*if\\s*\\(root\\.visible\\s*&&\\s*root\\.' + show + '\\)'));
   }
-  assert.match(qml, /Math\.max\(root\.claudeFlash,\s*root\.codexFlash,\s*root\.grokFlash,\s*root\.kimiFlash,\s*root\.zcodeFlash,\s*root\.agyFlash,\s*root\.localFlash\)/);
+  assert.match(qml, /Math\.max\(root\.claudeFlash,\s*root\.codexFlash,\s*root\.grokFlash,\s*root\.kimiFlash,\s*root\.zcodeFlash,\s*root\.agyFlash,\s*root\.opencodeFlash,\s*root\.localFlash\)/);
   assert.match(qml, /id:\s*codexWave[\s\S]*?visible:\s*root\.visible\s*&&\s*root\.showCodex\s*&&\s*root\.codexFlash\s*>\s*0\.01/);
   assert.match(qml, /id:\s*codexWave[\s\S]*?codexLane\.newestLast\s*\?\s*\(1\s*-\s*root\.codexWave\)\s*:\s*root\.codexWave/);
   assert.match(qml, /id:\s*grokWave[\s\S]*?visible:\s*root\.visible\s*&&\s*root\.showGrok\s*&&\s*root\.grokFlash\s*>\s*0\.01/);
@@ -327,6 +327,7 @@ function evalWorstPace(opts) {
     grokWeekly: 0.5, grokWeeklyPace: null,
     kimiMonthly: 0.5, kimiMonthlyPace: null,
     agyQuota: 0.5, agyQuotaPace: null,
+    opencodeWeekly: 0.5, opencodeWeeklyPace: null,
   }, opts.svc || {});
   const ctx = {
     svc,
@@ -512,9 +513,9 @@ test('BAR-7: old samples never restart a past deadline or earn unsupported credi
 
 // ── BAR-8 & BAR-15: local-only strip and exact zone spans ───────────────────
 
-test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zone subsets tile cleanly', () => {
-  const agents = ['Claude', 'Codex', 'Grok', 'Kimi', 'Zcode', 'Agy'];
-  const zoneIds = { agy: 6, claude: 0, codex: 1, grok: 2, kimi: 4, zcode: 5, local: 3 };
+test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 512 zone subsets tile cleanly', () => {
+  const agents = ['Claude', 'Codex', 'Grok', 'Kimi', 'Zcode', 'Agy', 'Opencode'];
+  const zoneIds = { agy: 6, claude: 0, codex: 1, grok: 2, kimi: 4, zcode: 5, opencode: 8, local: 3 };
   const layoutSrc = qml.slice(
     qml.indexOf('      readonly property int gaugeWidth:'),
     qml.indexOf('      function zoneAt(x)')
@@ -526,11 +527,11 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
   function evalGraph(mask, width, local, gauges, order = '') {
     const root = {
       showLocal: local, showGauges: gauges,
-      zoneNone: -1, zoneClaude: 0, zoneCodex: 1, zoneGrok: 2, zoneLocal: 3, zoneKimi: 4, zoneZcode: 5, zoneAgy: 6,
+      zoneNone: -1, zoneClaude: 0, zoneCodex: 1, zoneGrok: 2, zoneLocal: 3, zoneKimi: 4, zoneZcode: 5, zoneAgy: 6, zoneOpencode: 8,
     };
     agents.forEach((a, i) => root['show' + a] = Boolean(mask & (1 << i)));
     root.visibleSubs = ctx.normalizedOrder(order).filter(id => mask & (1 << agents.findIndex(a => a.toLowerCase() === id)));
-    for (const name of ['cloudAgents', 'codexMirrored', 'grokExtra', 'grokAsRight', 'kimiExtra', 'zcodeExtra', 'agyExtra'])
+    for (const name of ['cloudAgents', 'codexMirrored', 'grokExtra', 'grokAsRight', 'kimiExtra', 'zcodeExtra', 'agyExtra', 'opencodeExtra'])
       root[name] = vm.runInNewContext(extractPropExpr(name), root);
     Object.assign(ctx, { root, width });
     evalBindings(layoutSrc, ctx);
@@ -572,11 +573,11 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
     }
     assert.ok(Math.abs(edge - (ids.length ? c.width : 0)) < 1e-8);
   }
-  for (let mask = 0; mask < 64; mask++)
+  for (let mask = 0; mask < 128; mask++)
     for (const local of [false, true])
       for (const gauges of [false, true]) check(evalGraph(mask, 300, local, gauges));
 
-  // Every full order runs against the real sizing and placement bindings.
+  // Every 6-lane permutation plus opencode placed at every slot runs against the real sizing bindings.
   let count = 0;
   function walk(ids, remaining) {
     if (remaining.length) {
@@ -588,8 +589,16 @@ test('BAR-8 & BAR-15: local-only strip takes full width without rule; all 256 zo
     check(c);
     count++;
   }
-  walk([], Array.from(ctx.normalizedOrder('')));
+  const defaults = Array.from(ctx.normalizedOrder(''));
+  walk([], defaults.filter(id => id !== 'opencode'));
   assert.equal(count, 720);
+  const baseSix = defaults.filter(id => id !== 'opencode');
+  for (let pos = 0; pos <= baseSix.length; pos++) {
+    const order = baseSix.slice(0, pos).concat(['opencode'], baseSix.slice(pos));
+    const c = evalGraph(127, 600, true, true, order.join(','));
+    assert.equal(c.showDivider, order.indexOf('codex') === order.indexOf('claude') + 1);
+    check(c);
+  }
 });
 
 test('the panel and both bar tooltips share the installed version and registry fallback', () => {
@@ -698,7 +707,7 @@ test('BAR-11: widths clamp at 0 and overChip never starves graph below minimum f
       parent: { width: parentWidth },
       root: { stripWidth: parentWidth, cloudAgents, showLocal, flames: false,
         stripChip: { text: 'CLAUDE  REST 2H', short: 'REST 2H', third: '2H', mult: '2.0x' } },
-      graph: { ruleWidth: furniture, gaugesSpace: 0, dividerSpace: 0, grokSepSpace: 0, kimiSepSpace: 0, zcodeSepSpace: 0, agySepSpace: 0 },
+      graph: { ruleWidth: furniture, gaugesSpace: 0, dividerSpace: 0, grokSepSpace: 0, kimiSepSpace: 0, zcodeSepSpace: 0, agySepSpace: 0, opencodeSepSpace: 0 },
       measureFull: { implicitWidth: 90 },
       measureShort: { implicitWidth: 44 },
       measureThird: { implicitWidth: 16 },
@@ -741,7 +750,7 @@ test('BAR-14 / PNL-10: stale focusLanes never blank strip and toggleLane filters
     let saved = null;
     const ctx = {
       focusLanes,
-      presentSubs: ['agy','grok','claude','codex','kimi','zcode'].filter(id => svc[id + 'Present']),
+      presentSubs: ['agy','grok','claude','codex','kimi','zcode','opencode'].filter(id => svc[id + 'Present']),
       svc,
       persist: (v) => { saved = v; },
     };

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""burnbar-collect: buckets Claude + Codex + Grok + Kimi + Zcode + Antigravity token burn into a rolling window.
+"""burnbar-collect: buckets Claude + Codex + Grok + Kimi + Zcode + Antigravity + OpenCode Go token burn and quotas into a rolling window.
 
 Reads the raw agent transcripts (the only place per-turn token deltas carry
 timestamps) and writes one small JSON the QML widget watches.
@@ -68,17 +68,20 @@ import os
 import re
 import shlex
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 HOME = Path.home()
 STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state")
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache")
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share")
 # Omarchy's Claude collector keeps its last *successful* limits probe here.
 PROBE_CACHE_DIR = CACHE / "omarchy" / "agent-usage"
 OUT_DIR = STATE / "omarchy" / "burnbar"
@@ -107,6 +110,10 @@ GROK_LOG = GROK_HOME / "logs" / "unified.jsonl"
 # weekly quota sits under the key ending ".weekly-usage.cache".
 GROK_APP_STORE = Path(os.environ.get("GROK_BOT_STORE")
                       or HOME / ".config" / "Grok Bot" / "sand-client-persistence")
+# OpenCode stores provider API keys in ~/.local/share/opencode/auth.json
+# (under "opencode-go.key"). Only that key is read, strictly read-only, when
+# OPENCODE_GO_API_KEY is not set in the environment or ~/.env.
+OPENCODE_AUTH_FILE = DATA_HOME / "opencode" / "auth.json"
 
 CACHE_VERSION = 2
 # A token count larger than this is not a token count.
@@ -278,7 +285,7 @@ t5 = now_ms - 5 * 60_000
 t60 = now_ms - 60 * 60_000
 
 buckets = [{"t": grid_start + i * BUCKET_MS, "claude": 0, "codex": 0, "grok": 0, "kimi": 0,
-            "zcode": 0, "agy": 0, "local": 0, "hex": 0, "hexGb": 0}
+            "zcode": 0, "agy": 0, "opencode": 0, "local": 0, "hex": 0, "hexGb": 0}
            for i in range(BUCKETS)]
 
 
@@ -1596,6 +1603,17 @@ def kimi_configured():
         if raw.get("limits") or raw.get("tier"):
             return True
     return False
+
+
+def opencode_configured():
+    """True when OpenCode Go's usage API has returned at least one quota window
+    for this machine. Keeping presence gated on a verified quota response avoids
+    lighting up a broken lane on machines that use OpenCode without a Go plan."""
+    try:
+        raw = json.loads((OUT_DIR / "opencode-usage.json").read_text(errors="replace"))
+    except (OSError, ValueError, TypeError):
+        return False
+    return isinstance(raw, dict) and bool(raw.get("limits"))
 
 
 def agy_usage_present():
@@ -3039,6 +3057,367 @@ def with_kimi_plan(agent_payload):
     return agent_payload
 
 
+# ── OpenCode Go quota (https://opencode.ai/inference/go/v1/usage) ────────────
+# OpenCode Go publishes a Bearer-authenticated JSON usage endpoint returning
+# rolling (5-hour), weekly (7-day), and monthly percentage meters. We never
+# scrape web-console cookies, never send the key anywhere except opencode.ai
+# over HTTPS, and never write the key to state files, argv, stdout, or stderr.
+OPENCODE_USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
+OPENCODE_USAGE_HOST = "opencode.ai"
+OPENCODE_USAGE_TTL_MS = 240 * 1000
+OPENCODE_RETRY_MS = 300 * 1000
+OPENCODE_AUTH_RETRY_MS = 3600 * 1000
+OPENCODE_ENTITLEMENT_RETRY_MS = 6 * 3600 * 1000
+OPENCODE_ROLLING_IDLE_SLACK_MS = 5 * 60 * 1000
+OPENCODE_KEY_FILE_MAX = 262144
+OPENCODE_RESPONSE_MAX = 262144
+
+
+def _read_regular_file(path, max_bytes=OPENCODE_KEY_FILE_MAX):
+    """Read a user-owned regular file without following symlinks or blocking on
+    a FIFO. Returns (text, mtime_ns) or (None, 0)."""
+    fd = -1
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > max_bytes:
+            return None, 0
+        chunks = []
+        total = 0
+        while total <= max_bytes:
+            chunk = os.read(fd, min(16384, max_bytes + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > max_bytes:
+            return None, 0
+        return b"".join(chunks).decode("utf-8", "replace"), int(st.st_mtime_ns)
+    except OSError:
+        return None, 0
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _clean_secret(value):
+    """Return a trimmed single-line API key free of control characters, or ''."""
+    if not isinstance(value, str):
+        return ""
+    s = value.strip()
+    if not s or len(s) > 4096:
+        return ""
+    if any(ord(c) < 32 or ord(c) == 127 for c in s):
+        return ""
+    return s
+
+
+def opencode_api_key_with_mtime():
+    """Lookup order: OPENCODE_GO_API_KEY env -> ~/.env -> OpenCode auth.json.
+    Returns (key, source_mtime_ns). The key is never logged or persisted."""
+    key = _clean_secret(os.environ.get("OPENCODE_GO_API_KEY") or "")
+    if key:
+        return key, 0
+    env_text, env_mtime = _read_regular_file(HOME / ".env", OPENCODE_KEY_FILE_MAX)
+    if env_text:
+        for line in env_text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("export "):
+                stripped = stripped[7:].strip()
+            if stripped.startswith("OPENCODE_GO_API_KEY="):
+                val = stripped.split("=", 1)[1].strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                    val = val[1:-1]
+                key = _clean_secret(val)
+                if key:
+                    return key, env_mtime
+    auth_text, auth_mtime = _read_regular_file(OPENCODE_AUTH_FILE, OPENCODE_KEY_FILE_MAX)
+    if auth_text:
+        try:
+            auth = json.loads(auth_text)
+        except (ValueError, TypeError):
+            auth = None
+        if isinstance(auth, dict):
+            entry = auth.get("opencode-go")
+            if isinstance(entry, dict):
+                key = _clean_secret(entry.get("key"))
+                if key:
+                    return key, auth_mtime
+    return "", 0
+
+
+def opencode_api_key():
+    return opencode_api_key_with_mtime()[0]
+
+
+def _opencode_url_allowed(url):
+    """Allow only HTTPS requests to opencode.ai on the default port with no userinfo."""
+    try:
+        parsed = urllib.parse.urlparse(str(url or ""))
+    except ValueError:
+        return False
+    return (parsed.scheme == "https"
+            and (parsed.hostname or "").lower() == OPENCODE_USAGE_HOST
+            and parsed.port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None)
+
+
+class _OpenCodeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = 3
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if not _opencode_url_allowed(target):
+            raise urllib.error.URLError("redirect outside opencode.ai blocked")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def opencode_open_url(req, timeout=5):
+    opener = urllib.request.build_opener(_OpenCodeRedirectHandler())
+    return opener.open(req, timeout=timeout)
+
+
+def opencode_read_try():
+    try:
+        raw = json.loads((OUT_DIR / "opencode-usage.tried").read_text(errors="replace"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def opencode_recently_tried(src_mtime=0):
+    rec = opencode_read_try()
+    at = rec.get("at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+        return False
+    # If the credential file on disk was edited after the last failed try,
+    # retry right away instead of waiting out an hour/six-hour backoff.
+    if src_mtime and rec.get("srcMtime") != src_mtime:
+        return False
+    wait = rec.get("wait")
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not math.isfinite(wait):
+        wait = OPENCODE_RETRY_MS
+    wait = max(OPENCODE_RETRY_MS, min(OPENCODE_ENTITLEMENT_RETRY_MS, int(wait)))
+    return 0 <= now_ms - int(at) < wait
+
+
+def opencode_note_try(tried, wait=OPENCODE_RETRY_MS, code=0, status="", help_text="", src_mtime=0):
+    """Record a backoff marker (never any secret) or clear it once a call succeeds."""
+    path = OUT_DIR / "opencode-usage.tried"
+    try:
+        if tried:
+            OUT_DIR.mkdir(parents=True, exist_ok=True)
+            rec = {
+                "at": int(now_ms),
+                "wait": int(max(OPENCODE_RETRY_MS, min(OPENCODE_ENTITLEMENT_RETRY_MS, wait))),
+                "code": int(code) if isinstance(code, int) and not isinstance(code, bool) else 0,
+                "status": str(status or "")[:120],
+                "help": str(help_text or "")[:160],
+                "srcMtime": int(src_mtime or 0),
+            }
+            text = json.dumps(rec, allow_nan=False)
+            writer = globals().get("write_atomic")
+            if writer is not None:
+                writer(path, text)
+            else:
+                fd, tmp = tempfile.mkstemp(dir=str(OUT_DIR), prefix=".opencode-usage.tried.", suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "w") as stream:
+                        stream.write(text)
+                    os.replace(tmp, path)
+                except BaseException:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+                    raise
+        else:
+            path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
+def opencode_limits_from_usage(raw, now=None):
+    """Burn Bar's {label, percent, resetsAt} rows from OpenCode Go's /usage JSON.
+
+    OpenCode Go reports three windows under `usage`: `rolling` (5-hour),
+    `weekly` (7-day), and `monthly`, with `percent` on 0..100 and ISO-8601
+    `resetsAt`. Before a 5-hour window has started, OpenCode reports rolling
+    `percent == 0` with `resetsAt` sliding five hours ahead of `now`; suppress
+    that floating timestamp so pace math does not treat every poll as a new
+    window or draw a fake 5-hour countdown.
+    """
+    if not isinstance(raw, dict):
+        return []
+    usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else raw
+    if not isinstance(usage, dict):
+        return []
+    ref_now = now_ms if now is None else now
+    out = []
+    for key, label in (("rolling", "Session (5-hour)"),
+                       ("weekly", "Weekly (7-day)"),
+                       ("monthly", "Monthly")):
+        entry = usage.get(key)
+        if not isinstance(entry, dict):
+            continue
+        raw_pct = entry.get("percent")
+        if isinstance(raw_pct, bool) or raw_pct is None:
+            continue
+        try:
+            val = float(raw_pct)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(val) or val < 0:
+            continue
+        pct = max(0.0, min(1.0, val / 100.0))
+        if str(entry.get("status") or "").strip().lower() == "rate-limited":
+            pct = 1.0
+        raw_reset = entry.get("resetsAt")
+        resets_at = "".join(ch for ch in str(raw_reset or "") if ch.isprintable()).strip()[:40] if isinstance(raw_reset, str) else ""
+        if key == "rolling" and pct == 0.0 and resets_at:
+            resets_ms = parse_iso_ms(resets_at)
+            if resets_ms > 0 and (resets_ms - ref_now) >= (5 * 3600_000 - OPENCODE_ROLLING_IDLE_SLACK_MS):
+                resets_at = ""
+        out.append({"label": label, "percent": pct, "resetsAt": resets_at})
+    return out
+
+
+def refresh_opencode_usage():
+    """Fetch OpenCode Go quota from https://opencode.ai/inference/go/v1/usage."""
+    path = OUT_DIR / "opencode-usage.json"
+    try:
+        cached = json.loads(path.read_text(errors="replace"))
+        if isinstance(cached, dict):
+            measured_at = cached.get("measuredAt")
+            if (isinstance(measured_at, (int, float)) and not isinstance(measured_at, bool)
+                    and math.isfinite(measured_at)
+                    and 0 <= now_ms - int(measured_at) < OPENCODE_USAGE_TTL_MS):
+                return
+    except (OSError, ValueError, TypeError, OverflowError):
+        pass
+    key, src_mtime = opencode_api_key_with_mtime()
+    if not key:
+        return
+    if opencode_recently_tried(src_mtime):
+        return
+    opencode_note_try(True, wait=OPENCODE_RETRY_MS, src_mtime=src_mtime)
+    try:
+        req = urllib.request.Request(
+            OPENCODE_USAGE_URL,
+            headers={
+                "Authorization": "Bearer " + key,
+                "Accept": "application/json",
+                "Accept-Encoding": "identity",
+                "User-Agent": "burnbar",
+            },
+        )
+        with opencode_open_url(req, timeout=5) as response:
+            final_url = response.geturl() if hasattr(response, "geturl") else OPENCODE_USAGE_URL
+            if final_url and not _opencode_url_allowed(final_url):
+                return
+            body = response.read(OPENCODE_RESPONSE_MAX + 1)
+            if len(body) > OPENCODE_RESPONSE_MAX:
+                return
+            raw = json.loads(body.decode("utf-8", "replace"))
+        limits = opencode_limits_from_usage(raw if isinstance(raw, dict) else {})
+    except urllib.error.HTTPError as exc:
+        try:
+            code = int(exc.code)
+            if code == 401:
+                opencode_note_try(
+                    True, wait=OPENCODE_AUTH_RETRY_MS, code=401,
+                    status="Invalid API key (401)",
+                    help_text="Check OPENCODE_GO_API_KEY in ~/.env or ~/.local/share/opencode/auth.json",
+                    src_mtime=src_mtime,
+                )
+            elif code == 403:
+                status = "OpenCode Go access denied (403)"
+                try:
+                    err_raw = json.loads(exc.read(4096).decode("utf-8", "replace"))
+                    if (isinstance(err_raw, dict)
+                            and isinstance(err_raw.get("error"), dict)
+                            and err_raw["error"].get("type") == "EntitlementError"):
+                        status = "OpenCode Go subscription required"
+                except (OSError, ValueError, TypeError):
+                    pass
+                opencode_note_try(
+                    True, wait=OPENCODE_ENTITLEMENT_RETRY_MS, code=403,
+                    status=status,
+                    help_text="Active OpenCode Go subscription required",
+                    src_mtime=src_mtime,
+                )
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
+        return
+    except (urllib.error.URLError, http.client.HTTPException, OSError,
+            *globals().get("MALFORMED", (TypeError, ValueError, AttributeError, KeyError, OverflowError))):
+        return  # keep the last good reading rather than blanking a real figure
+    if not limits:
+        return
+    try:
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        text = json.dumps({"limits": limits, "measuredAt": now_ms}, allow_nan=False)
+        writer = globals().get("write_atomic")
+        if writer is not None:
+            writer(path, text)
+        else:
+            fd, tmp = tempfile.mkstemp(dir=str(OUT_DIR), prefix=".opencode-usage.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as stream:
+                    stream.write(text)
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        opencode_note_try(False)
+    except (OSError, ValueError):
+        pass
+
+
+def with_opencode_limits(agent_payload):
+    """OpenCode Go's live quota from /inference/go/v1/usage."""
+    limits = []
+    measured = 0
+    try:
+        raw = json.loads((OUT_DIR / "opencode-usage.json").read_text(errors="replace"))
+        if isinstance(raw, dict) and isinstance(raw.get("limits"), list):
+            limits = [{"label": str(l.get("label") or "")[:64],
+                       "percent": norm_percent(l.get("percent")),
+                       "resetsAt": str(l.get("resetsAt") or "")[:40]}
+                      for l in raw["limits"] if isinstance(l, dict)]
+            raw_m = raw.get("measuredAt")
+            if isinstance(raw_m, (int, float)) and not isinstance(raw_m, bool) and math.isfinite(raw_m) and raw_m > 0:
+                measured = int(raw_m)
+    except (OSError, ValueError, TypeError, OverflowError):
+        pass
+    tried = opencode_read_try()
+    status = ""
+    help_text = ""
+    if tried.get("code") in (401, 403):
+        status = str(tried.get("status") or "")[:120]
+        help_text = str(tried.get("help") or "")[:160]
+    agent_payload["limits"] = limits
+    agent_payload["limitsLive"] = True
+    agent_payload["limitsMeasuredAt"] = measured
+    agent_payload["limitsStatus"] = status
+    agent_payload["limitsHelp"] = help_text or (
+        "Check OPENCODE_GO_API_KEY in ~/.env or ~/.local/share/opencode/auth.json" if not limits else ""
+    )
+    agent_payload["planTier"] = ""
+    agent_payload["limitsInfo"] = False
+    return agent_payload
+
+
 # ── Which account each subscription is signed in to ───────────────────────────
 # Fred, 2026-10-13: "Some people run more than one subscription like me and I
 # want to see who im loggin in as." Every tool already records who is signed in,
@@ -3498,6 +3877,12 @@ def collect_agy():
             "presence": {"agy": seen or source_present("agy")}}
 
 
+def collect_opencode():
+    refresh_opencode_usage()
+    return {"opencode": with_opencode_limits(Agent("opencode").payload()),
+            "presence": {"opencode": opencode_configured()}}
+
+
 def collect_local():
     scan_local()
     models = {(k[4:] if k.startswith("hex:") else k): v for k, v in hex_box.by_model.items()}
@@ -3508,10 +3893,11 @@ def collect_local():
 
 
 READERS = {"claude": claude_account, "codex": codex_account, "grok": grok_account,
-           "kimi": kimi_account, "zcode": lambda: ("", ""), "agy": agy_account}
+           "kimi": kimi_account, "zcode": lambda: ("", ""), "agy": agy_account,
+           "opencode": lambda: ("", "")}
 JOBS = {"claude": collect_claude, "codex": collect_codex, "grok": collect_grok,
         "kimi": collect_kimi, "zcode": collect_zcode, "agy": collect_agy,
-        "local": collect_local, "box": collect_box}
+        "opencode": collect_opencode, "local": collect_local, "box": collect_box}
 
 
 def run_source(name):
@@ -3550,7 +3936,7 @@ def child_source(name, output):
     try:
         with open(OUT_DIR / (name + ".lock"), "a") as guard:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            scan = name not in ("kimi", "box", "peer")
+            scan = name not in ("kimi", "opencode", "box", "peer")
             if scan:
                 path = OUT_DIR / ("scan-" + name + ".json")
                 # Seed from the shared cache to preserve Zcode retention and journal cursors.
@@ -3616,7 +4002,7 @@ def independent_sources():
 def assemble(results, previous):
     data = {"generatedAt": now_ms, "windowMinutes": WINDOW_MIN, "bucketMinutes": BUCKET_MS / 60_000,
             "bucketCount": BUCKETS, "buckets": buckets, "presence": {}, "delayed": []}
-    for name in ("claude", "codex", "grok", "agy", "zcode", "local"):
+    for name in ("claude", "codex", "grok", "agy", "zcode", "opencode", "local"):
         result = results.get(name, {})
         data["presence"].update(result.get("presence", {}))
         for lane in (("claude", "kimi") if name == "claude" else ("local", "hex") if name == "local" else (name,)):

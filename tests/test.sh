@@ -227,6 +227,10 @@ python3 -m unittest discover -s tests -p 'test_kimi_backoff.py' -q >/dev/null \
   || fail "kimi back-off tests"
 ok "kimi: an empty or failed answer waits five minutes instead of being asked every tick"
 
+python3 -m unittest discover -s tests -p 'test_opencode.py' -q >/dev/null \
+  || fail "opencode go quota tests"
+ok "opencode go: /inference/go/v1/usage parsing, credential hardening, 401/403 backoff and secret isolation"
+
 # A plan change (SuperGrok Plus to Heavy) moves the percentage with no reset and
 # no spend. The plan is read from the billing log and named on the card, and the
 # week keeps its whole length instead of being re-based as a "gift" reset.

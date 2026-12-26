@@ -55,8 +55,8 @@ class LimitsHelpTests(unittest.TestCase):
                                  name + " must keep returning three values")
 
     def test_every_agent_payload_sets_limits_help(self):
-        self.assertEqual(SRC.count('agent_payload["limitsHelp"]'), 4,
-                         "claude/codex, grok-unavailable, grok-chosen and kimi")
+        self.assertEqual(SRC.count('agent_payload["limitsHelp"]'), 5,
+                         "claude/codex, grok-unavailable, grok-chosen, kimi and opencode")
 
 
 if __name__ == "__main__":

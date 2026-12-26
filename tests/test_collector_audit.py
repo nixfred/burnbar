@@ -65,12 +65,13 @@ def make_env(root, now_ms=NOW_MS, extra=None):
         AGY_DIR=str(home / ".gemini" / "antigravity-cli"),
         XDG_STATE_HOME=str(state),
         XDG_CACHE_HOME=str(cache),
+        XDG_DATA_HOME=str(home / ".local" / "share"),
         BURNBAR_NOW_MS=str(now_ms),
         NO_PROXY="127.0.0.1",
         no_proxy="127.0.0.1",
     )
     for k in (
-        "KIMI_API_KEY", "KIMI_BASE_URL", "BURNBAR_METER_JOURNAL",
+        "KIMI_API_KEY", "KIMI_BASE_URL", "OPENCODE_GO_API_KEY", "BURNBAR_METER_JOURNAL",
         "BURNBAR_LOCAL_LEDGER", "BURNBAR_HEX_URL", "BURNBAR_NO_LOCAL",
         "BURNBAR_LOCAL_HOST", "BURNBAR_METER_UNIT", "BURNBAR_OLLAMA_UNIT",
         "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",

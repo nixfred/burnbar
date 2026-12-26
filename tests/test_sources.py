@@ -35,7 +35,7 @@ echo "$host" >> "$FAKE_SSH_LOG"
 case "$host" in
   down) echo "ssh: connect to host down port 22: Connection refused" >&2; exit 255 ;;
 esac
-HOME="$FAKE_SSH_ROOT/$host" XDG_STATE_HOME="$FAKE_SSH_ROOT/$host/.state" exec sh -c "$*"
+HOME="$FAKE_SSH_ROOT/$host" XDG_STATE_HOME="$FAKE_SSH_ROOT/$host/.state" XDG_DATA_HOME="$FAKE_SSH_ROOT/$host/.local/share" exec sh -c "$*"
 """
 
 
@@ -89,11 +89,13 @@ class SourcesTests(unittest.TestCase):
                    HOME=str(self.home(machine)),
                    XDG_STATE_HOME=str(self.home(machine) / ".state"),
                    XDG_CACHE_HOME=str(self.home(machine) / ".cache"),
+                   XDG_DATA_HOME=str(self.home(machine) / ".local" / "share"),
                    PATH=str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
                    FAKE_SSH_ROOT=str(self.machines),
                    FAKE_SSH_LOG=str(self.log),
                    PYTHON=sys.executable)
         env.pop("KIMI_API_KEY", None)
+        env.pop("OPENCODE_GO_API_KEY", None)
         env.pop("BURNBAR_SOURCES", None)
         self.home(machine).mkdir(parents=True, exist_ok=True)
         return env

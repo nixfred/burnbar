@@ -274,8 +274,10 @@ class CollectorEndToEndTests(Scratch):
         super().setUp()
         self.env = dict(os.environ, HOME=str(self.home), GROK_HOME=str(self.home / ".grok"),
                         XDG_STATE_HOME=str(self.state), XDG_CACHE_HOME=str(self.root / "cache"),
+                        XDG_DATA_HOME=str(self.home / ".local" / "share"),
                         BURNBAR_NOW_MS="1790000000000", BURNBAR_EXTRA_HOMES="")
         self.env.pop("KIMI_API_KEY", None)
+        self.env.pop("OPENCODE_GO_API_KEY", None)
 
     def collect(self):
         p = subprocess.run([sys.executable, str(REPO / "bin" / "burnbar-collect"), "--no-local", "--print"],

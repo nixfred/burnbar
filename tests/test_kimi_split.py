@@ -38,9 +38,11 @@ class KimiSplitTests(unittest.TestCase):
         env = dict(os.environ,
                    HOME=str(home),
                    XDG_STATE_HOME=str(Path(tmp) / "state"),
-                   XDG_CACHE_HOME=str(Path(tmp) / "cache"))
+                   XDG_CACHE_HOME=str(Path(tmp) / "cache"),
+                   XDG_DATA_HOME=str(home / ".local" / "share"))
         # No key here: the plan probe must not reach the network from a test.
         env.pop("KIMI_API_KEY", None)
+        env.pop("OPENCODE_GO_API_KEY", None)
         subprocess.run([sys.executable, str(COLLECT), "--no-local"],
                        env=env, check=True, timeout=120,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

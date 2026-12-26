@@ -33,9 +33,11 @@ class AgyTests(unittest.TestCase):
             GROK_HOME=str(self.home / ".grok"),
             XDG_STATE_HOME=str(self.state),
             XDG_CACHE_HOME=str(self.cache),
+            XDG_DATA_HOME=str(self.home / ".local" / "share"),
             BURNBAR_NOW_MS=str(NOW_MS),
         )
         self.env.pop("KIMI_API_KEY", None)
+        self.env.pop("OPENCODE_GO_API_KEY", None)
 
     def write_transcript(self, conv_id, rows, name="transcript.jsonl"):
         p = self.agy_dir / "brain" / conv_id / ".system_generated" / "logs" / name

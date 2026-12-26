@@ -25,8 +25,10 @@ class ZcodeTests(unittest.TestCase):
                         GROK_HOME=str(self.home / '.grok'),
                         XDG_STATE_HOME=str(self.root / 'state'),
                         XDG_CACHE_HOME=str(self.root / 'cache'),
+                        XDG_DATA_HOME=str(self.home / '.local' / 'share'),
                         BURNBAR_NOW_MS=str(self.now), BURNBAR_EXTRA_HOMES='')
         self.env.pop('KIMI_API_KEY', None)
+        self.env.pop('OPENCODE_GO_API_KEY', None)
         self.cache = self.root / 'state/omarchy/burnbar/scan-cache.json'
 
     def row(self, rid='request-1'):

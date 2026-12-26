@@ -231,6 +231,10 @@ python3 -m unittest discover -s tests -p 'test_opencode.py' -q >/dev/null \
   || fail "opencode go quota tests"
 ok "opencode go: /inference/go/v1/usage parsing, credential hardening, 401/403 backoff and secret isolation"
 
+python3 -m unittest discover -s tests -p 'test_opencode_local.py' -q >/dev/null \
+  || fail "opencode go local token tests"
+ok "opencode go local tokens: WAL-safe SQLite scan, v1/v2 dedupe, reasoning split and privacy isolation"
+
 # A plan change (SuperGrok Plus to Heavy) moves the percentage with no reset and
 # no spend. The plan is read from the billing log and named on the card, and the
 # week keeps its whole length instead of being re-based as a "gift" reset.

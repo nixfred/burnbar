@@ -91,7 +91,7 @@ flowchart LR
 | **Grok** | `~/.grok/sessions/**/updates.jsonl` | Billing log + Grok Bot app store snapshot | Narrow lane + card, automatic plan-change detection |
 | **Kimi** | Claude transcripts filtered by `kimi-*` model id | Direct HTTPS `/usages` + `/me` when `KIMI_API_KEY` is set | Narrow lane + card, 5-minute backoff on empty/failed probes |
 | **Zcode** | `~/.zcode/cli/rollout/model-io-sess_*.jsonl` | Burn only (no public quota endpoint) | Narrow lane + card, ring-safe request-id retention |
-| **OpenCode Go** | Quota API (`OPENCODE_GO_API_KEY` or `~/.local/share/opencode/auth.json`) | Direct HTTPS `/inference/go/v1/usage` (rolling 5h, weekly 7d, monthly) | Narrow gold lane + card, weekly primary gauge with 401/403 backoff |
+| **OpenCode Go** | `~/.local/share/opencode/opencode.db` (`providerID = 'opencode-go'`) + quota API (`OPENCODE_GO_API_KEY` or `auth.json`) | Direct HTTPS `/inference/go/v1/usage` (rolling 5h, weekly 7d, monthly) | Narrow gold lane + card, weekly primary gauge, WAL-safe read-only token strip |
 | **Shared Ollama (`hex`)** | Local ledger (`"source": "hex"`) + optional `hexUrl` (`/api/ps`, `/api/tags`, `/_meter/usage`) | Whole-box VRAM, warm models, swaps, multi-client tok/s | Dedicated `HEX` card (auto-merges with local lane when pointed at the same box) |
 | **Local GPU** | Ollama journal / `ollama-meter` + NVIDIA / AMD sysfs / Tegra telemetry | Offload share + GPU load, power, temp, VRAM, clock | Rightmost violet reactor core + load strip + Model Control |
 
@@ -177,8 +177,8 @@ Horizontal bars only: the strip lays its lanes across the bar's length and
 does not rotate for a left or right bar.
 
 Read [SECURITY.md](SECURITY.md) before installing. Burn Bar opens your local AI
-coding transcripts (Claude, Codex, Grok, Zcode, and Antigravity) to count
-tokens. It keeps numbers, model names and opaque message/request ids from them,
+coding transcripts (Claude, Codex, Grok, Zcode, and Antigravity) and OpenCode's
+local SQLite metadata (`opencode.db`) to count tokens. It keeps numbers, model names and opaque message/request ids from them,
 never text, and it triggers Omarchy's own usage collectors, which contact your
 providers with the sign-ins you already have.
 
@@ -443,15 +443,18 @@ live:
   maintained by `omarchy-agent-usage-agy`. Google AI Ultra exposes only a
   5-hour session window, so Antigravity keeps that window visible even when
   5-hour windows are hidden for other plans.
-- **OpenCode Go (`opencode`)**: quota-only lane backed by OpenCode Go's
-  Bearer-authenticated `https://opencode.ai/inference/go/v1/usage` endpoint
-  (rolling 5-hour, weekly 7-day, and monthly meters; weekly drives the bar
-  gauge and daily pacing). Looks up `OPENCODE_GO_API_KEY` from the environment
-  or `~/.env`, falling back read-only to `~/.local/share/opencode/auth.json`
-  (`opencode-go.key`). Polls every four minutes with differentiated backoff
-  (5 minutes on transient errors, 1 hour on HTTP 401, 6 hours on HTTP 403
-  entitlement errors; editing the credential file clears backoff immediately).
-  Presence stays hidden until a verified quota response is cached.
+- **OpenCode Go (`opencode`)**: reads local `opencode-go` assistant token
+  counts, model IDs, and session IDs strictly read-only (`?mode=ro`,
+  `json_extract` only — never message text, `part`, or `credential`) from
+  `~/.local/share/opencode/opencode.db` (`session_message` on v2, falling back
+  to `message` on v1, with DB+WAL mtime caching and reasoning tokens folded
+  into output). Plan quota (rolling 5-hour, weekly 7-day, and monthly meters;
+  weekly drives the bar gauge and daily pacing) comes from a decoupled HTTPS
+  job polling `https://opencode.ai/inference/go/v1/usage` every four minutes
+  using `OPENCODE_GO_API_KEY` (env or `~/.env`) or read-only
+  `~/.local/share/opencode/auth.json` (`opencode-go.key`), with differentiated
+  backoff (5 minutes transient, 1 hour HTTP 401, 6 hours HTTP 403; editing the
+  credential file clears backoff immediately).
 - **Limits**: read straight off the records `omarchy-agent-usage-update` keeps
   in `~/.local/state/omarchy/agents/usage/`. Burn Bar keeps those records
   fresh itself by running `omarchy-agent-usage-update --limits-only` for
@@ -658,9 +661,9 @@ network calls of its own.
 
 What comes back is per turn: a timestamp, token counts, the message or request
 id, and the model name. Sessions are named by a hash of their path, so project
-names never cross. Claude and Zcode turns join the same id dedupe as local ones,
-so a turn seen from two machines (a synced transcript directory, say) counts
-once. Kimi turns on a source still land in Kimi's lane, and a lane another
+names never cross. Claude, Zcode, and OpenCode Go turns join the same id dedupe
+as local ones, so a turn seen from two machines (a synced transcript directory,
+say) counts once. Kimi turns on a source still land in Kimi's lane, and a lane another
 machine uses appears on this one even if it has never run that agent.
 
 A host that does not answer is asked again after two minutes. Turns already
@@ -671,7 +674,7 @@ that resolves to this machine is skipped rather than counted twice.
 ## Privacy
 
 Burn Bar reads your Claude, Codex, Grok, Zcode, and Antigravity transcripts
-(plus the Grok Bot desktop app store when present) to count tokens and read
+(plus the Grok Bot desktop app store and OpenCode's local SQLite metadata when present) to count tokens and read
 Grok billing snapshots. From them it keeps timestamps, token counts, model names
 and opaque message/request ids, plus the transcript paths it uses as cache keys,
 never prompt or reply text. Its own network traffic goes only where configured:

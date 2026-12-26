@@ -16,10 +16,18 @@
   atomic cache (`opencode-usage.json`), differentiated 401/403/transient backoff
   (`opencode-usage.tried`, cleared immediately when the credential file changes),
   and idle pre-window rolling `resetsAt` suppression.
-- **Tests:** `tests/test_opencode.py` (17 tests, registered in `tests/test.sh`)
-  covering meter parsing, `rate-limited` floor, idle rolling suppression,
-  hardened credential reads, redirect blocking, backoff, and secret-isolation
-  sentinel checks.
+- **Local token burn (`opencode.db`):** Reads `opencode-go` assistant turns
+  strictly read-only (`?mode=ro`, `PRAGMA query_only = ON`, `json_extract`
+  only — never selecting `data`, `part`, or `credential`, never falling back to
+  `?immutable=1`) from `session_message` (v2) with v1 `message` fallback when
+  `session_message` is absent/empty, folding reasoning tokens into output,
+  caching by DB+WAL signature, decoupling local scanning (`opencode`) from the
+  HTTPS quota job (`opencode_quota`), and supporting `--emit` remote sources.
+- **Tests:** `tests/test_opencode.py` (17 tests) and `tests/test_opencode_local.py`
+  (5 tests, both registered in `tests/test.sh`) covering meter parsing,
+  `rate-limited` floor, idle rolling suppression, hardened credential reads,
+  redirect blocking, backoff, WAL-safe SQLite scanning, v1/v2 dedupe, reasoning
+  split, and privacy/secret-isolation sentinel checks.
 
 ## 3.3.0 (2026-12-19)
 

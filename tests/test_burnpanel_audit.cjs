@@ -553,8 +553,8 @@ test("Setup, ribbon and cards follow the same persisted order without changing v
   vm.createContext(ctx);
   for (const fn of ["setting","persist","normalizedOrder","moveLane","knownLanes","focusOk","subName","subColor"])
     vm.runInContext(extractFunction(bar,fn),ctx);
-  assert.equal(ctx.normalizedOrder("").join(","), "agy,grok,claude,codex,kimi,zcode");
-  assert.equal(ctx.normalizedOrder(" CODEX,wrong,agy,CoDeX,local,").join(","), "codex,agy,grok,claude,kimi,zcode");
+  assert.equal(ctx.normalizedOrder("").join(","), "agy,grok,claude,codex,kimi,zcode,opencode");
+  assert.equal(ctx.normalizedOrder(" CODEX,wrong,agy,CoDeX,local,").join(","), "codex,agy,grok,claude,kimi,zcode,opencode");
   function reload() {
     for (const key of ["laneOrder","presentSubs","visibleSubs"]) {
       const expr = bar.match(new RegExp("readonly property var " + key + ": ([^\\n]+)"))[1];
@@ -570,7 +570,7 @@ test("Setup, ribbon and cards follow the same persisted order without changing v
   assert.equal(ctx.settings.laneOrder,undefined);
   ctx.moveLane("codex",-1);
   reload();
-  assert.equal(ctx.settings.laneOrder,"agy,grok,codex,claude,kimi,zcode");
+  assert.equal(ctx.settings.laneOrder,"agy,grok,codex,claude,kimi,zcode,opencode");
   assert.equal(ctx.settings.lanes,"codex,claude");
   assert.equal(ctx.settings.hero,"tokens");
   assert.equal(ctx.knownLanes().join(","),"grok,codex,claude,local");
@@ -580,7 +580,7 @@ test("Setup, ribbon and cards follow the same persisted order without changing v
   reload();
   ctx.moveLane("kimi",-1);
   reload();
-  assert.equal(ctx.settings.laneOrder,"agy,grok,codex,kimi,claude,zcode");
+  assert.equal(ctx.settings.laneOrder,"agy,grok,codex,kimi,claude,zcode,opencode");
   ctx.svc.grokPresent=true;
   ctx.svc.sameBoxAsHex=true;
   ctx.focusLanes=["gone"];

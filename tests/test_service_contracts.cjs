@@ -787,7 +787,7 @@ test('SVC-11: changing runtime settings triggers immediate collect() or discover
 
 // ── SVC-12: bucket validation for all optional fields & num() for *Latest ──
 test('SVC-12: apply() validates kimi/zcode/local/hex/hexGb bucket fields and *Latest uses num()', () => {
-  for (const agent of ['claude', 'codex', 'grok', 'kimi', 'zcode', 'agy']) {
+  for (const agent of ['claude', 'codex', 'grok', 'kimi', 'zcode', 'agy', 'opencode']) {
     assert.match(serviceSrc, new RegExp(`readonly property real ${agent}Latest:\\s*buckets\\.length\\s*\\?\\s*num\\(buckets\\[buckets\\.length - 1\\]\\.${agent}\\)\\s*:\\s*0`),
       `${agent}Latest must use num(...)`);
   }
@@ -802,11 +802,11 @@ test('SVC-12: apply() validates kimi/zcode/local/hex/hexGb bucket fields and *La
       limitsEverTried: true,
       lastBucketT: 0,
       lastClaudeLatest: 0, lastCodexLatest: 0, lastGrokLatest: 0,
-      lastKimiLatest: 0, lastZcodeLatest: 0, lastAgyLatest: 0,
+      lastKimiLatest: 0, lastZcodeLatest: 0, lastAgyLatest: 0, lastOpencodeLatest: 0,
       claudePulse: 0, codexPulse: 0, grokPulse: 0,
-      kimiPulse: 0, zcodePulse: 0, agyPulse: 0,
+      kimiPulse: 0, zcodePulse: 0, agyPulse: 0, opencodePulse: 0,
       claudeLatest: 0, codexLatest: 0, grokLatest: 0,
-      kimiLatest: 0, zcodeLatest: 0, agyLatest: 0,
+      kimiLatest: 0, zcodeLatest: 0, agyLatest: 0, opencodeLatest: 0,
       refreshLimits() {},
     };
     const ctx = { root };

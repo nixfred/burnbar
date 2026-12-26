@@ -5,7 +5,7 @@
   "version": "3.3.0",
   "author": "nixfred",
   "license": "MIT",
-  "description": "Flight-deck thermal heat map and zero-scroll budget cockpit for the AIs this machine actually uses (Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs, and shared Ollama boxes), with live budget pacing, quota gauges, pace flames, and offload telemetry.",
+  "description": "Flight-deck thermal heat map and zero-scroll budget cockpit for the AIs this machine actually uses (Antigravity, Claude, Codex, Grok, Kimi, Zcode, OpenCode Go, local GPUs, and shared Ollama boxes), with live budget pacing, quota gauges, pace flames, and offload telemetry.",
   "kinds": [
     "service",
     "bar-widget"
@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "Burn Bar",
-    "description": "Token spend as a heat map. Lanes appear for the AIs this machine uses (Claude, Codex, Grok, Kimi, Zcode, Google Antigravity) plus a shared or local GPU lane.",
+    "description": "Token spend as a heat map. Lanes appear for the AIs this machine uses (Claude, Codex, Grok, Kimi, Zcode, Google Antigravity, OpenCode Go) plus a shared or local GPU lane.",
     "category": "AI",
     "aliases": [
       "tokens",
@@ -33,7 +33,9 @@
       "hex",
       "antigravity",
       "agy",
-      "gemini"
+      "gemini",
+      "opencode",
+      "opencode-go"
     ],
     "allowMultiple": false,
     "defaultSection": "center",
@@ -105,7 +107,7 @@
         "key": "laneOrder",
         "type": "string",
         "label": "Subscription order",
-        "description": "Use the arrows in Setup, or enter comma-separated IDs. Default order is agy, grok, claude, codex, kimi, zcode.",
+        "description": "Use the arrows in Setup, or enter comma-separated IDs. Default order is agy, grok, claude, codex, kimi, zcode, opencode.",
         "defaultValue": ""
       },
       {

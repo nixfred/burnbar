@@ -16,6 +16,7 @@ file under:
 - `~/.zcode/cli/rollout/model-io-*.jsonl`: your complete Zcode model input/output
   records, prompts included
 - `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` (`AGY_DIR` overrides `~/.gemini/antigravity-cli`): your complete Google Antigravity CLI session transcripts
+- `~/.local/share/opencode/opencode.db` (respecting `XDG_DATA_HOME`): OpenCode's local SQLite session database, opened strictly read-only (`?mode=ro`, `PRAGMA query_only = ON`, never `?immutable=1`), querying only `session_message` (or legacy `message` when `session_message` is absent/empty) via `json_extract(...)` for `opencode-go` assistant timestamps, token counts, and model IDs — never selecting `data`, `part`, or `credential`
 
 It also reads `~/.local/state/omarchy/agents/usage/` (`claude.json`, `codex.json`,
 `agy.json`) for plan limits, tier, and Antigravity's signed-in account display name,
@@ -33,6 +34,11 @@ block), `~/.codex/auth.json` and `$GROK_HOME/auth.json` (default `~/.grok`).
 Antigravity's signed-in display name (`accountName`) is read from
 `~/.local/state/omarchy/agents/usage/agy.json` written by `omarchy-agent-usage-agy`;
 Burn Bar never reads Google Antigravity OAuth tokens directly.
+When `OPENCODE_GO_API_KEY` is not set in the environment or `~/.env`, Burn Bar
+also checks `~/.local/share/opencode/auth.json` (`opencode-go.key`) read-only
+with `O_NOFOLLOW | O_NONBLOCK`, regular-file, owner-UID, and size checks so it
+can query OpenCode Go's usage API without scraping browser cookies; that key is
+kept in memory for the `Authorization` header only.
 The login files above also hold OAuth access and refresh tokens. Burn Bar parses the file,
 takes one display field (the email, else a name; for Codex the claim inside the
 ID token, which it decodes without verifying because it only labels a card), and
@@ -65,8 +71,8 @@ prompt, never the reply. The journal line is the whole record.
 
 1. `bin/burnbar-collect` (Python 3, standard library only) reads each line and
    keeps: a timestamp, token counts split into input, cache write, output and
-   cache read, the model name, and the opaque Claude `message.id` or full
-   Zcode `requestId` used to deduplicate records.
+   cache read, the model name, and the opaque Claude `message.id`, OpenCode
+   message id, or full Zcode `requestId` used to deduplicate records.
 2. No prompt text, reply text, or file content from inside a conversation is
    extracted, stored, or displayed. The scan cache does key on the absolute
    transcript path, and Claude's transcript paths include the project
@@ -78,7 +84,7 @@ prompt, never the reply. The journal line is the whole record.
 ## What leaves your machine
 
 Burn Bar has no telemetry, no update check, and no remote endpoint of its
-own. Six features can generate network traffic, and you should know all six:
+own. Seven features can generate network traffic, and you should know all seven:
 
 1. **Omarchy's usage collectors, which Burn Bar triggers.** Every
    `limitsRefreshSec` seconds (default 300), on panel open and on refresh,
@@ -120,7 +126,19 @@ own. Six features can generate network traffic, and you should know all six:
    a 5-minute backoff after empty or failed answers). The key goes in an
    `Authorization` header, never on a command line, and is never written to disk
    by Burn Bar.
-4. **A shared Ollama box (`hexUrl`)**, only when `hexUrl` (or `BURNBAR_HEX_URL`)
+4. **OpenCode Go's usage API**, only when an OpenCode Go API key is present in
+   `OPENCODE_GO_API_KEY` (environment or `~/.env`) or read-only in
+   `~/.local/share/opencode/auth.json` (`opencode-go.key`). `bin/burnbar-collect`
+   makes HTTPS `GET https://opencode.ai/inference/go/v1/usage` about every four
+   minutes for the rolling (5-hour), weekly (7-day), and monthly quota
+   percentages and reset times (with a 5-minute backoff on transient errors,
+   1-hour backoff on HTTP 401, and 6-hour backoff on HTTP 403 entitlement errors;
+   editing the credential file clears backoff immediately). Redirects off
+   `https://opencode.ai` are blocked, responses are capped at 256 KiB, requests
+   honor standard system `HTTPS_PROXY` settings like `urllib` elsewhere, and the
+   key is sent only in an `Authorization` header (never on argv, never logged,
+   and never written to state files).
+5. **A shared Ollama box (`hexUrl`)**, only when `hexUrl` (or `BURNBAR_HEX_URL`)
    is set (empty by default). From `bin/burnbar-collect`, with a 3-second
    timeout per request:
    - `GET {hexUrl}/api/ps` at most every 30 seconds for resident models, VRAM
@@ -132,7 +150,7 @@ own. Six features can generate network traffic, and you should know all six:
      and client split (plain Ollama returns 404 and the card falls back to
      this-machine counts)
    Leave `hexUrl` empty and Burn Bar makes no network requests for it.
-5. **Other machines (`sources`)**, only when `sources` (or `BURNBAR_SOURCES`)
+6. **Other machines (`sources`)**, only when `sources` (or `BURNBAR_SOURCES`)
    names at least one host (empty by default). At most every 30 seconds per
    host, two minutes after a failure, `bin/burnbar-collect` runs
    `ssh -o BatchMode=yes -o ConnectTimeout=3 -- <host> python3 - --emit
@@ -150,7 +168,7 @@ own. Six features can generate network traffic, and you should know all six:
    `--emit` itself reads only that machine's transcript stores and makes no
    network calls; it exits before the limits, Kimi, hex and Ollama code.
 
-6. **Private quota sync**, only with a user-owned, private `peer.json` in
+7. **Private quota sync**, only with a user-owned, private `peer.json` in
    the state directory. The service reads up to 32 KiB from the peer's
    `quota-share.json` once per minute using SSH with strict host verification,
    batch mode and forwarding disabled. This uses your existing SSH access.
@@ -177,11 +195,13 @@ timer tick.
 | `~/.local/state/omarchy/burnbar/history.json` | Bucketed token totals, per-agent splits, model names, plan-limit percentages, shared-box fleet summary, and per subscription the label of the signed-in account (an email or a name, at most 80 printable characters) |
 | `~/.local/state/omarchy/burnbar/quota-index.sqlite` | Rebuildable local index of quota samples and daily aggregates |
 | `~/.local/state/omarchy/burnbar/quota-share.json`, `peer-cache.json` | Optional private quota export and latest remote measurements |
-| `~/.local/state/omarchy/burnbar/scan-cache.json`, `scan-<source>.json`, `<source>.lock` | Per transcript file: size, mtime, byte offset, a 48-byte fingerprint of the bytes before that offset, the extracted numeric points (timestamp, counts, model name, Claude `message.id` or Zcode `requestId`), and for Codex the last cumulative counter. For the meter journal: the last cursor and the points |
+| `~/.local/state/omarchy/burnbar/scan-cache.json`, `scan-<source>.json`, `<source>.lock` | Per transcript file: size, mtime, byte offset, a 48-byte fingerprint of the bytes before that offset, the extracted numeric points (timestamp, counts, model name, Claude `message.id` or Zcode `requestId`), and for Codex the last cumulative counter. For OpenCode: `opencode.db`/WAL mtime+size signature and extracted numeric points (`opencode-go` only, no content). For the meter journal: the last cursor and the points |
 | `~/.local/state/omarchy/burnbar/collect.lock` | Empty; held while a collector runs so two never race |
 | `~/.local/state/omarchy/burnbar/kimi-plan.json` | Kimi's plan tier, the email or nickname of the key's owner from Kimi's `/me`, and when it was fetched |
 | `~/.local/state/omarchy/burnbar/kimi-usage.json` | Cached Kimi quota windows from `/usages` and when they were measured |
 | `~/.local/state/omarchy/burnbar/kimi-plan.tried`, `kimi-usage.tried` | Backoff timestamps written when a Kimi API call fails or returns empty so retries wait 5 minutes instead of firing every tick; removed once a request succeeds |
+| `~/.local/state/omarchy/burnbar/opencode-usage.json` | Cached OpenCode Go quota windows from `/inference/go/v1/usage` and when they were measured |
+| `~/.local/state/omarchy/burnbar/opencode-usage.tried` | Backoff metadata (timestamp, wait duration, HTTP status classification, credential file mtime; never any secret) written when an OpenCode Go API call fails or returns empty; removed once a request succeeds |
 | `~/.local/state/omarchy/burnbar/limit-samples.jsonl` | Append-only timestamped plan-limit percentage samples (pruned after 63 days and thinned on rewrite) used to compute burn rate, projections, and burndown curves |
 | `~/.local/state/omarchy/burnbar/pace-ack.json` | Written by `BarWidget.qml` when you click a pace-warning chip to dismiss it; stores the window key, reset timestamp, and acknowledged pace stage across shell restarts |
 | `~/.local/state/omarchy/burnbar/hex-probe.json` | Cached `/api/ps`, `/api/tags`, `/api/version`, and `/_meter/usage` probe results for `hexUrl` (never stores prompts or replies) |
@@ -233,10 +253,14 @@ Burn Bar's own scripts:
   ranges, the ssh host (128 characters, after `--`), the meter unit name (64
   characters, shell-quoted into the remote command), and the optional `hexUrl`
   (256 characters, http/https only). It reads local transcripts, usage records,
-  the Grok Bot store, and `local-usage.jsonl`; runs `ssh` to the Ollama box for
+  OpenCode's local SQLite metadata (`opencode.db`), the Grok Bot store, and
+  `local-usage.jsonl`; runs `ssh` to the Ollama box for
   `journalctl` (and `systemctl show` on a cold empty read) when local GPU
   collection is enabled; makes HTTPS `GET` requests to Kimi's `/me` and
-  `/usages` endpoints when `KIMI_API_KEY` is configured; and makes HTTP `GET`
+  `/usages` endpoints when `KIMI_API_KEY` is configured; makes HTTPS `GET`
+  requests to `https://opencode.ai/inference/go/v1/usage` when an OpenCode Go
+  API key is configured (`OPENCODE_GO_API_KEY` or `~/.local/share/opencode/auth.json`);
+  and makes HTTP `GET`
   requests to `hexUrl` (`/api/ps`, `/api/tags`, `/api/version`, `/_meter/usage`)
   when `hexUrl` is set; and runs `ssh <host> python3 - --emit` for each host in
   `sources` (up to 8 aliases, the same 128-character, no-leading-`-` rule),

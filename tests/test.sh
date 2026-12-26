@@ -145,7 +145,7 @@ ok "local & meter audit: ssh sh -s, /proc UTF-8, HTTP/1.1 framing, rotation lock
 # --help is a question, not a run: it must describe the flags and exit without
 # creating a state directory or touching history.json.
 help_state="$(mktemp -d)"
-help_out=$(XDG_STATE_HOME="$help_state" XDG_CACHE_HOME="$help_state/cache" \
+help_out=$(XDG_STATE_HOME="$help_state" XDG_CACHE_HOME="$help_state/cache" XDG_DATA_HOME="$help_state/share" \
   python3 bin/burnbar-collect --help) || fail "--help exited non-zero"
 for flag in --window --buckets --no-local --meter-host --meter-unit --hex-url --print; do
   grep -q -- "$flag" <<<"$help_out" || fail "--help does not document $flag"
@@ -158,7 +158,7 @@ ok "--help documents every flag and collects nothing"
 # line and exit non-zero, never dump a traceback into the service journal.
 ro_state="$(mktemp -d)"; chmod 500 "$ro_state"
 set +e
-ro_err=$(XDG_STATE_HOME="$ro_state" XDG_CACHE_HOME="$ro_state/cache" \
+ro_err=$(XDG_STATE_HOME="$ro_state" XDG_CACHE_HOME="$ro_state/cache" XDG_DATA_HOME="$ro_state/share" \
   python3 bin/burnbar-collect --no-local 2>&1 >/dev/null); ro_rc=$?
 set -e
 chmod 700 "$ro_state"; rm -rf "$ro_state"
@@ -226,6 +226,14 @@ ok "ollama CPU share: read from /proc in-process, no fork, same arithmetic as th
 python3 -m unittest discover -s tests -p 'test_kimi_backoff.py' -q >/dev/null \
   || fail "kimi back-off tests"
 ok "kimi: an empty or failed answer waits five minutes instead of being asked every tick"
+
+python3 -m unittest discover -s tests -p 'test_opencode.py' -q >/dev/null \
+  || fail "opencode go quota tests"
+ok "opencode go: /inference/go/v1/usage parsing, credential hardening, 401/403 backoff and secret isolation"
+
+python3 -m unittest discover -s tests -p 'test_opencode_local.py' -q >/dev/null \
+  || fail "opencode go local token tests"
+ok "opencode go local tokens: WAL-safe SQLite scan, v1/v2 dedupe, reasoning split and privacy isolation"
 
 # A plan change (SuperGrok Plus to Heavy) moves the percentage with no reset and
 # no spend. The plan is read from the billing log and named on the card, and the
@@ -316,6 +324,8 @@ export XDG_STATE_HOME="$tmp/state"
 # byte for byte across a bucket boundary, and the window arithmetic below is
 # deterministic. Fixture records stamped "now" are 1–31 minutes old to it.
 export XDG_CACHE_HOME="$tmp/cache"
+export XDG_DATA_HOME="$tmp/home/.local/share"
+unset KIMI_API_KEY OPENCODE_GO_API_KEY
 real_now=$(date +%s)
 pinned=$(( ( (real_now / 1800) + 1 ) * 1800 + 60 ))
 export BURNBAR_NOW_MS=$(( pinned * 1000 ))

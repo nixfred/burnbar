@@ -33,9 +33,12 @@ class LocalLedgerTests(unittest.TestCase):
 
     def collect(self):
         env = dict(os.environ, HOME=str(self.home), XDG_STATE_HOME=str(self.state),
-                   XDG_CACHE_HOME=str(self.home / "cache"), GROK_HOME=str(self.home / ".grok"),
+                   XDG_CACHE_HOME=str(self.home / "cache"), XDG_DATA_HOME=str(self.home / ".local" / "share"),
+                   GROK_HOME=str(self.home / ".grok"),
                    BURNBAR_NOW_MS=str(NOW_MS), BURNBAR_NO_LOCAL="1")
         env.pop("BURNBAR_LOCAL_LEDGER", None)
+        env.pop("KIMI_API_KEY", None)
+        env.pop("OPENCODE_GO_API_KEY", None)
         subprocess.run(["python3", str(REPO / "bin" / "burnbar-collect"), "--window", "360"],
                        env=env, check=True, capture_output=True, timeout=30)
         return json.loads((self.state / "omarchy" / "burnbar" / "history.json").read_text())

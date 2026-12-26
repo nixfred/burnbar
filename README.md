@@ -7,7 +7,7 @@
 
 Burn Bar puts AI subscription usage, token activity and local compute in the
 Omarchy bar. Open it to see how much quota you have left, when it resets
-and how much you can use each day. It tracks Antigravity, Claude, Codex, Grok, Kimi, Zcode, local GPUs
+and how much you can use each day. It tracks Antigravity, Claude, Codex, Grok, Kimi, Zcode, OpenCode Go, local GPUs
 and shared Ollama servers.
 
 ![Burn Bar v3.2.2 showing five sample plans, reset times and daily targets](docs/img/budget-322.png)
@@ -55,7 +55,7 @@ usage. The architecture and feature illustrations below are from 3.0.
 ```mermaid
 flowchart LR
   subgraph Sources["Telemetry Sources"]
-    Cloud["6 Cloud AI Lanes\n(Antigravity, Claude, Codex, Grok, Kimi, Zcode)"]
+    Cloud["7 Cloud AI Lanes\n(Antigravity, Claude, Codex, Grok, Kimi, Zcode, OpenCode Go)"]
     LocalGPU["Local GPU Telemetry\n(NVIDIA, AMD sysfs, Jetson, Ollama)"]
     SharedMeter["Shared Ollama Box\n(ollama-meter HTTP Proxy + Local Ledger)"]
   end
@@ -91,6 +91,7 @@ flowchart LR
 | **Grok** | `~/.grok/sessions/**/updates.jsonl` | Billing log + Grok Bot app store snapshot | Narrow lane + card, automatic plan-change detection |
 | **Kimi** | Claude transcripts filtered by `kimi-*` model id | Direct HTTPS `/usages` + `/me` when `KIMI_API_KEY` is set | Narrow lane + card, 5-minute backoff on empty/failed probes |
 | **Zcode** | `~/.zcode/cli/rollout/model-io-sess_*.jsonl` | Burn only (no public quota endpoint) | Narrow lane + card, ring-safe request-id retention |
+| **OpenCode Go** | Quota API (`OPENCODE_GO_API_KEY` or `~/.local/share/opencode/auth.json`) | Direct HTTPS `/inference/go/v1/usage` (rolling 5h, weekly 7d, monthly) | Narrow gold lane + card, weekly primary gauge with 401/403 backoff |
 | **Shared Ollama (`hex`)** | Local ledger (`"source": "hex"`) + optional `hexUrl` (`/api/ps`, `/api/tags`, `/_meter/usage`) | Whole-box VRAM, warm models, swaps, multi-client tok/s | Dedicated `HEX` card (auto-merges with local lane when pointed at the same box) |
 | **Local GPU** | Ollama journal / `ollama-meter` + NVIDIA / AMD sysfs / Tegra telemetry | Offload share + GPU load, power, temp, VRAM, clock | Rightmost violet reactor core + load strip + Model Control |
 
@@ -201,7 +202,7 @@ hit and will refresh in two hours. Hover for the local reset time. Only the
 five-hour warning pulses while it has the chip.
 
 The default subscription order is Antigravity, Grok, Claude, Codex, Kimi,
-Zcode. Only detected and enabled lanes appear. When Claude sits immediately
+Zcode, OpenCode Go. Only detected and enabled lanes appear. When Claude sits immediately
 before Codex, the newest cells of the pair meet at a shared divider. Other
 arrangements use independent timelines. Local compute stays at the right.
 
@@ -226,8 +227,8 @@ the local lane expands across the full strip cleanly.
 The whole strip sits inside a recessed machined housing bezel (turning urgent
 red on collector fault). Each lane carries a tinted plate, vertical thermal cell
 gradients, and a baseline in its own identity hue (Antigravity electric blue,
-Claude orange, Codex teal/emerald, Grok violet, Kimi cyan, Zcode amber, local
-violet). Hover over a cloud lane to see its token totals, account, quota,
+Claude orange, Codex teal/emerald, Grok violet, Kimi cyan, Zcode amber,
+OpenCode Go gold, local violet). Hover over a cloud lane to see its token totals, account, quota,
 reset time, usage target and any five-hour warning. Grok and paused Antigravity
 also show when the last snapshot was taken. The local lane shows state, load,
 backend, resident model and warm-model count.
@@ -442,6 +443,15 @@ live:
   maintained by `omarchy-agent-usage-agy`. Google AI Ultra exposes only a
   5-hour session window, so Antigravity keeps that window visible even when
   5-hour windows are hidden for other plans.
+- **OpenCode Go (`opencode`)**: quota-only lane backed by OpenCode Go's
+  Bearer-authenticated `https://opencode.ai/inference/go/v1/usage` endpoint
+  (rolling 5-hour, weekly 7-day, and monthly meters; weekly drives the bar
+  gauge and daily pacing). Looks up `OPENCODE_GO_API_KEY` from the environment
+  or `~/.env`, falling back read-only to `~/.local/share/opencode/auth.json`
+  (`opencode-go.key`). Polls every four minutes with differentiated backoff
+  (5 minutes on transient errors, 1 hour on HTTP 401, 6 hours on HTTP 403
+  entitlement errors; editing the credential file clears backoff immediately).
+  Presence stays hidden until a verified quota response is cached.
 - **Limits**: read straight off the records `omarchy-agent-usage-update` keeps
   in `~/.local/state/omarchy/agents/usage/`. Burn Bar keeps those records
   fresh itself by running `omarchy-agent-usage-update --limits-only` for
@@ -667,7 +677,10 @@ and opaque message/request ids, plus the transcript paths it uses as cache keys,
 never prompt or reply text. Its own network traffic goes only where configured:
 HTTP to `ollamaUrl` (default `http://127.0.0.1:11434`) and `ssh` to `localHost`
 when a compute GPU was detected and `localHost` is another machine; HTTPS to
-Kimi's API (`/me` and `/usages`) when `KIMI_API_KEY` is set; and HTTP to
+Kimi's API (`/me` and `/usages`) when `KIMI_API_KEY` is set; HTTPS to OpenCode
+Go's usage API (`https://opencode.ai/inference/go/v1/usage`) when an OpenCode
+Go API key is configured (`OPENCODE_GO_API_KEY` or
+`~/.local/share/opencode/auth.json`); and HTTP to
 `hexUrl` (`/api/ps`, `/api/tags`, `/api/version`, `/_meter/usage`) when
 `hexUrl` is set; and `ssh` to each host in `sources`, which answers with token
 counts only (see Other machines). Optional private sync uses SSH to the paired machine. The meter on an Ollama box logs one line per request: path,
@@ -701,8 +714,8 @@ Set from the Omarchy plugin settings UI, or in `shell.json`.
 | `look` | `strip` | What sits in the bar: `strip`, or `flames` for one flame per pace state (see Pace flames) |
 | `width` | 150 | Minimum width in px: the floor the strip grows from, or its fixed width with `stretch` off (raised automatically if too narrow for the configured cells) |
 | `stretch` | false | Fill the free room between the strip and the next section of the bar. Off means a fixed size |
-| `lanes` | `""` | Comma list of lanes to show (`agy,claude,codex,grok,kimi,zcode,local`). Empty means every lane this machine knows |
-| `laneOrder` | `""` | Comma-separated subscription IDs. Defaults to `agy,grok,claude,codex,kimi,zcode`. Unknown and repeated IDs are ignored. Missing IDs follow in default order |
+| `lanes` | `""` | Comma list of lanes to show (`agy,claude,codex,grok,kimi,zcode,opencode,local`). Empty means every lane this machine knows |
+| `laneOrder` | `""` | Comma-separated subscription IDs. Defaults to `agy,grok,claude,codex,kimi,zcode,opencode`. Unknown and repeated IDs are ignored. Missing IDs follow in default order |
 | `hero` | `budget` | Remaining budget and sustainable pace (`budget`) or token activity (`tokens`) |
 | `glow` | `pace` | What lights a card up: `pace`, `burn`, `spent`, `stop` or `off` |
 | `showSession` | false | Show all five-hour limits. Urgent sessions always appear. Antigravity keeps its five-hour quota visible when no weekly quota is available |

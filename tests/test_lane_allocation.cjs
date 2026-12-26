@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const qml = fs.readFileSync('BarWidget.qml', 'utf8');
-const agents = ['Claude', 'Codex', 'Grok', 'Kimi', 'Zcode', 'Agy'];
+const agents = ['Claude', 'Codex', 'Grok', 'Kimi', 'Zcode', 'Agy', 'Opencode'];
 function bindings(source, ctx) {
   for (const match of source.matchAll(/readonly property (?:real|int|bool) (\w+): ([\s\S]*?)(?=\n\s*(?:readonly property|\/\/)|$)/g)) {
     ctx[match[1]] = vm.runInNewContext(match[2], ctx);
@@ -13,7 +13,7 @@ function bindings(source, ctx) {
 function layout(mask, width, local, gauges) {
   const root = { showLocal: local, showGauges: gauges };
   agents.forEach((a, i) => root['show' + a] = Boolean(mask & (1 << i)));
-  for (const name of ['cloudAgents', 'grokExtra', 'grokAsRight', 'kimiExtra', 'zcodeExtra', 'agyExtra']) {
+  for (const name of ['cloudAgents', 'grokExtra', 'grokAsRight', 'kimiExtra', 'zcodeExtra', 'agyExtra', 'opencodeExtra']) {
     const expr = qml.match(new RegExp('readonly property (?:int|bool) ' + name + ': ([^\\n]+)'))[1];
     root[name] = vm.runInNewContext(expr, root);
   }
@@ -40,7 +40,7 @@ test('every nonempty cloud subset fits with local and gauges toggled', () => {
         assert.ok(Math.abs(sum - ctx.inner) < 1e-8,
                   `mask=${mask}, width=${width}, local=${local}, gauges=${gauges}: ${sum} != ${ctx.inner}`);
         const occupied = sum + ctx.localWidth + ctx.ruleWidth + ctx.gaugesSpace
-          + ctx.dividerSpace + ctx.grokSepSpace + ctx.kimiSepSpace + ctx.zcodeSepSpace + ctx.agySepSpace;
+          + ctx.dividerSpace + ctx.grokSepSpace + ctx.kimiSepSpace + ctx.zcodeSepSpace + ctx.agySepSpace + ctx.opencodeSepSpace;
         assert.ok(Math.abs(occupied - width) < 1e-8);
       }
     }
@@ -61,4 +61,14 @@ test('Claude/Codex pair keeps narrow added lanes', () => {
   assert.equal(c.grokLaneWidth, c.kimiLaneWidth);
   assert.equal(c.kimiLaneWidth, c.zcodeLaneWidth);
   assert.equal(c.zcodeLaneWidth, c.agyLaneWidth);
+
+  const oc = layout(1 | 2 | 64, 300, false, false);
+  assert.equal(oc.claudeLaneWidth, oc.codexLaneWidth);
+  assert.ok(oc.opencodeLaneWidth < oc.claudeLaneWidth);
+
+  // All 7 lanes visible: narrowWidth clamps at inner/7 so all lanes stay equal rather than squeezing the pair.
+  const all = layout(127, 300, false, false);
+  assert.equal(all.claudeLaneWidth, all.codexLaneWidth);
+  assert.ok(all.grokLaneWidth <= all.claudeLaneWidth);
+  assert.equal(all.agyLaneWidth, all.opencodeLaneWidth);
 });

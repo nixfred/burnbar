@@ -96,6 +96,8 @@ Item {
   property string zcodeAccountDetail: ""
   property string agyAccount: ""
   property string agyAccountDetail: ""
+  property string opencodeAccount: ""
+  property string opencodeAccountDetail: ""
   property var grokByModel: ({})
   // Codex had a split and no by-model: every other subscription carries both,
   // and a 2.0 card draws the same sections for all of them.
@@ -166,6 +168,26 @@ Item {
   property real agyPeakAt: 0
   property real agyTrailing5: 0
   property real agyTrailing60: 0
+  // OpenCode Go quota from https://opencode.ai/inference/go/v1/usage
+  // (rolling 5-hour, weekly 7-day, and monthly meters).
+  property real opencodeTotal: 0
+  property real opencodePeak: 0
+  property int opencodeSessions: 0
+  property var opencodeLimits: []
+  property real opencodeLimitsMeasuredAt: 0
+  property bool opencodeLimitsLive: true
+  property string opencodeLimitsStatus: ""
+  property string opencodeLimitsHelp: ""
+  property string opencodePlanTier: ""
+  property bool opencodeLimitsInfo: false
+  property var opencodeByModel: ({})
+  property var opencodeSplit: ({})
+  property int opencodeTurns: 0
+  property real opencodeFirstAt: 0
+  property real opencodeLastAt: 0
+  property real opencodePeakAt: 0
+  property real opencodeTrailing5: 0
+  property real opencodeTrailing60: 0
   // Tokens burned on the Ollama box over the same exact window, read from
   // the ollama-meter journal there, and the share of all burn that stayed
   // off the frontier models. available=false carries the reason (ssh
@@ -247,6 +269,7 @@ Item {
   property bool kimiPresent: false
   property bool zcodePresent: false
   property bool agyPresent: false
+  property bool opencodePresent: false
   // A compute GPU (NVIDIA, AMD, Jetson) on this machine. Intel iGPU is
   // not one. No GPU → no local lane, no ssh, no Ollama poll.
   // Named hasComputeGpu so it cannot collide with localGpu, the load %.
@@ -262,12 +285,14 @@ Item {
   property int kimiPulse: 0
   property int zcodePulse: 0
   property int agyPulse: 0
+  property int opencodePulse: 0
   property real lastClaudeLatest: 0
   property real lastCodexLatest: 0
   property real lastGrokLatest: 0
   property real lastKimiLatest: 0
   property real lastZcodeLatest: 0
   property real lastAgyLatest: 0
+  property real lastOpencodeLatest: 0
   property real lastBucketT: 0
 
   readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME")
@@ -488,6 +513,7 @@ Item {
   readonly property real kimiLatest: buckets.length ? num(buckets[buckets.length - 1].kimi) : 0
   readonly property real zcodeLatest: buckets.length ? num(buckets[buckets.length - 1].zcode) : 0
   readonly property real agyLatest: buckets.length ? num(buckets[buckets.length - 1].agy) : 0
+  readonly property real opencodeLatest: buckets.length ? num(buckets[buckets.length - 1].opencode) : 0
 
   // Re-evaluated every 30s so a record ages into "stale" and a window rolls
   // into "expired" without waiting for a new sample to arrive.
@@ -564,6 +590,10 @@ Item {
   readonly property real agyWeekly: limitPercent(agyLimits, "weekly", agyLimitsMeasuredAt, agyLimitsLive)
   readonly property real agyQuota: agyWeekly >= 0
     ? agyWeekly : limitPercent(agyLimits, "session", agyLimitsMeasuredAt, agyLimitsLive)
+  // OpenCode Go exposes rolling (5h), weekly (7d), and monthly caps; weekly
+  // drives the bar gauge and daily pacing, matching Claude and Codex.
+  readonly property real opencodeWeekly: limitPercent(opencodeLimits, "weekly", opencodeLimitsMeasuredAt, opencodeLimitsLive)
+  readonly property real opencodeMonthly: limitPercent(opencodeLimits, "monthly", opencodeLimitsMeasuredAt, opencodeLimitsLive)
 
   // The same windows, as pace: how far over or under an even spend each
   // one is running. The gauges tint by this, so being over budget is visible
@@ -575,6 +605,7 @@ Item {
   readonly property var agyWeeklyPace: limitPace(agyLimits, "weekly", agyLimitsMeasuredAt, agyLimitsLive)
   readonly property var agyQuotaPace: agyWeekly >= 0
     ? agyWeeklyPace : limitPace(agyLimits, "session", agyLimitsMeasuredAt, agyLimitsLive)
+  readonly property var opencodeWeeklyPace: limitPace(opencodeLimits, "weekly", opencodeLimitsMeasuredAt, opencodeLimitsLive)
 
   // A collect() asked for while one is running is not dropped: the limits
   // refresh asks for one the moment it lands, and that ask must survive an
@@ -715,7 +746,7 @@ Item {
       fault("History file has no buckets")
       return
     }
-    var optBucketFields = ["grok", "kimi", "zcode", "agy", "local", "hex", "hexGb"]
+    var optBucketFields = ["grok", "kimi", "zcode", "agy", "opencode", "local", "hex", "hexGb"]
     for (var i = 0; i < parsed.buckets.length; i++) {
       var bk = parsed.buckets[i]
       if (!bk || typeof bk !== "object"
@@ -749,7 +780,7 @@ Item {
       root.peerSync = parsed.sync || null
       for (var d = 0; d < root.delayed.length; ++d) {
         var source = root.delayed[d]
-        if (["claude","codex","agy","grok","kimi","zcode"].indexOf(source) !== -1 && parsed[source])
+        if (["claude","codex","agy","grok","kimi","zcode","opencode"].indexOf(source) !== -1 && parsed[source])
           parsed[source].limitsMeasuredAt = 0
       }
       root.bucketMinutes = num(parsed.bucketMinutes) > 0 ? num(parsed.bucketMinutes) : 15
@@ -856,6 +887,25 @@ Item {
       root.agyPeakAt = num(ag.peakAt)
       root.agyTrailing5 = num(ag.trailing ? ag.trailing.m5 : 0)
       root.agyTrailing60 = num(ag.trailing ? ag.trailing.m60 : 0)
+      var oc = parsed.opencode && typeof parsed.opencode === "object" ? parsed.opencode : ({})
+      root.opencodeTotal = num(oc.total)
+      root.opencodePeak = num(oc.peak)
+      root.opencodeSessions = num(oc.sessions)
+      root.opencodeLimits = Array.isArray(oc.limits) ? oc.limits : []
+      root.opencodeLimitsMeasuredAt = num(oc.limitsMeasuredAt)
+      root.opencodeLimitsLive = oc.limitsLive !== false
+      root.opencodeLimitsStatus = String(oc.limitsStatus || "")
+      root.opencodeLimitsHelp = String(oc.limitsHelp || "")
+      root.opencodePlanTier = String(oc.planTier || "")
+      root.opencodeLimitsInfo = oc.limitsInfo === true
+      root.opencodeByModel = oc.byModel && typeof oc.byModel === "object" ? oc.byModel : ({})
+      root.opencodeSplit = oc.split && typeof oc.split === "object" ? oc.split : ({})
+      root.opencodeTurns = num(oc.turns)
+      root.opencodeFirstAt = num(oc.firstAt)
+      root.opencodeLastAt = num(oc.lastAt)
+      root.opencodePeakAt = num(oc.peakAt)
+      root.opencodeTrailing5 = num(oc.trailing ? oc.trailing.m5 : 0)
+      root.opencodeTrailing60 = num(oc.trailing ? oc.trailing.m60 : 0)
       root.claudeAccount = String(c.accountLabel || "")
       root.claudeAccountDetail = String(c.accountDetail || "")
       root.codexAccount = String(x.accountLabel || "")
@@ -868,6 +918,8 @@ Item {
       root.zcodeAccountDetail = String(zc.accountDetail || "")
       root.agyAccount = String(ag.accountLabel || "")
       root.agyAccountDetail = String(ag.accountDetail || "")
+      root.opencodeAccount = String(oc.accountLabel || "")
+      root.opencodeAccountDetail = String(oc.accountDetail || "")
       var l = parsed.local && typeof parsed.local === "object" ? parsed.local : null
       root.localTokensAvailable = !!l && l.available === true
       root.localTokensReason = l ? String(l.reason || "") : "collector predates local token counting"
@@ -933,6 +985,7 @@ Item {
         root.kimiPresent = presence.kimi === true
         root.zcodePresent = presence.zcode === true
         root.agyPresent = presence.agy === true
+        root.opencodePresent = presence.opencode === true
       } else {
         // History written before presence existed: keep the old always-on lanes.
         root.claudePresent = true
@@ -941,6 +994,7 @@ Item {
         root.kimiPresent = false
         root.zcodePresent = false
         root.agyPresent = false
+        root.opencodePresent = false
       }
       // Refresh advice only after every field from this collection is visible.
       root.generatedAt = num(parsed.generatedAt)
@@ -970,6 +1024,7 @@ Item {
       root.lastKimiLatest = 0
       root.lastZcodeLatest = 0
       root.lastAgyLatest = 0
+      root.lastOpencodeLatest = 0
       root.lastBucketT = latestT
     }
     if (root.claudeLatest > root.lastClaudeLatest) root.claudePulse++
@@ -978,12 +1033,14 @@ Item {
     if (root.kimiLatest > root.lastKimiLatest) root.kimiPulse++
     if (root.zcodeLatest > root.lastZcodeLatest) root.zcodePulse++
     if (root.agyLatest > root.lastAgyLatest) root.agyPulse++
+    if (root.opencodeLatest > root.lastOpencodeLatest) root.opencodePulse++
     root.lastClaudeLatest = root.claudeLatest
     root.lastCodexLatest = root.codexLatest
     root.lastGrokLatest = root.grokLatest
     root.lastKimiLatest = root.kimiLatest
     root.lastZcodeLatest = root.zcodeLatest
     root.lastAgyLatest = root.agyLatest
+    root.lastOpencodeLatest = root.opencodeLatest
   }
 
   Timer {

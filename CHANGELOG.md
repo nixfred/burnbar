@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### OpenCode Go quota lane
+- **New `opencode` (`OpenCode Go`) cloud lane:** Polls OpenCode Go's official
+  Bearer-authenticated `https://opencode.ai/inference/go/v1/usage` endpoint in
+  an isolated collector job for rolling (5-hour), weekly (7-day), and monthly
+  quota meters, with weekly driving the bar gauge, daily pacing, and card
+  headline.
+- **Credential lookup & transport hardening:** Reads `OPENCODE_GO_API_KEY` from
+  the environment or `~/.env` with a read-only fallback to
+  `~/.local/share/opencode/auth.json` (`opencode-go.key`, using
+  `O_NOFOLLOW | O_NONBLOCK`, `S_ISREG`, owner-UID, and size checks). Pins HTTPS
+  to `opencode.ai` with a redirect allowlist, 256 KiB response cap, 4-minute
+  atomic cache (`opencode-usage.json`), differentiated 401/403/transient backoff
+  (`opencode-usage.tried`, cleared immediately when the credential file changes),
+  and idle pre-window rolling `resetsAt` suppression.
+- **Tests:** `tests/test_opencode.py` (17 tests, registered in `tests/test.sh`)
+  covering meter parsing, `rate-limited` floor, idle rolling suppression,
+  hardened credential reads, redirect blocking, backoff, and secret-isolation
+  sentinel checks.
+
 ## 3.3.0 (2026-12-19)
 
 ### Other machines (`sources`, PR #10 by @ianswope)

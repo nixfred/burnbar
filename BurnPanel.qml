@@ -297,6 +297,7 @@ Panel {
       : agent === "kimi" ? svc.kimiTrailing5
       : agent === "zcode" ? svc.zcodeTrailing5
       : agent === "agy" ? svc.agyTrailing5
+      : agent === "opencode" ? svc.opencodeTrailing5
       : agent === "hex" ? svc.hexTrailing5
       : svc.localTokensTrailing5
   }
@@ -308,6 +309,7 @@ Panel {
       : agent === "kimi" ? svc.kimiTrailing60
       : agent === "zcode" ? svc.zcodeTrailing60
       : agent === "agy" ? svc.agyTrailing60
+      : agent === "opencode" ? svc.opencodeTrailing60
       : agent === "hex" ? svc.hexTrailing60
       : svc.localTokensTrailing60
   }
@@ -319,6 +321,7 @@ Panel {
       : agent === "kimi" ? svc.kimiTotal
       : agent === "zcode" ? svc.zcodeTotal
       : agent === "agy" ? svc.agyTotal
+      : agent === "opencode" ? svc.opencodeTotal
       : agent === "hex" ? svc.hexTotal
       : svc.localTokensTotal
   }
@@ -332,6 +335,7 @@ Panel {
   readonly property bool showKimi: widget.showKimi
   readonly property bool showZcode: widget.showZcode
   readonly property bool showAgy: widget.showAgy
+  readonly property bool showOpencode: widget.showOpencode
   // The lane needs burn to draw; a plan row only needs a plan. Kimi's tier
   // comes back from /me, so the subscription is known before a single token
   // has gone through it.
@@ -994,23 +998,23 @@ Panel {
     return (v === undefined || v === null) ? fallback : v
   }
   function agentName(a) {
-    return a === "claude" ? "Claude" : a === "codex" ? "Codex" : a === "grok" ? "Grok" : a === "kimi" ? "Kimi" : a === "zcode" ? "Zcode" : a === "agy" ? "Antigravity" : a === "hex" ? "Hex" : "Kimi"
+    return a === "claude" ? "Claude" : a === "codex" ? "Codex" : a === "grok" ? "Grok" : a === "kimi" ? "Kimi" : a === "zcode" ? "Zcode" : a === "agy" ? "Antigravity" : a === "opencode" ? "OpenCode Go" : a === "hex" ? "Hex" : "Kimi"
   }
   function agentHot(a) {
     var w = panel.widget
-    return a === "claude" ? w.claudeHot : a === "codex" ? w.codexHot : a === "grok" ? w.grokHot : a === "kimi" ? w.kimiHot : a === "zcode" ? w.zcodeHot : a === "agy" ? w.agyHot : a === "hex" ? w.hexHot : w.kimiHot
+    return a === "claude" ? w.claudeHot : a === "codex" ? w.codexHot : a === "grok" ? w.grokHot : a === "kimi" ? w.kimiHot : a === "zcode" ? w.zcodeHot : a === "agy" ? w.agyHot : a === "opencode" ? w.opencodeHot : a === "hex" ? w.hexHot : w.kimiHot
   }
   function agentWarm(a) {
     var w = panel.widget
-    return a === "claude" ? w.claudeWarm : a === "codex" ? w.codexWarm : a === "grok" ? w.grokWarm : a === "kimi" ? w.kimiWarm : a === "zcode" ? w.zcodeWarm : a === "agy" ? w.agyWarm : a === "hex" ? w.hexWarm : w.kimiWarm
+    return a === "claude" ? w.claudeWarm : a === "codex" ? w.codexWarm : a === "grok" ? w.grokWarm : a === "kimi" ? w.kimiWarm : a === "zcode" ? w.zcodeWarm : a === "agy" ? w.agyWarm : a === "opencode" ? w.opencodeWarm : a === "hex" ? w.hexWarm : w.kimiWarm
   }
   function agentCold(a) {
     var w = panel.widget
-    return a === "claude" ? w.claudeCold : a === "codex" ? w.codexCold : a === "grok" ? w.grokCold : a === "kimi" ? w.kimiCold : a === "zcode" ? w.zcodeCold : a === "agy" ? w.agyCold : a === "hex" ? w.hexCold : w.kimiCold
+    return a === "claude" ? w.claudeCold : a === "codex" ? w.codexCold : a === "grok" ? w.grokCold : a === "kimi" ? w.kimiCold : a === "zcode" ? w.zcodeCold : a === "agy" ? w.agyCold : a === "opencode" ? w.opencodeCold : a === "hex" ? w.hexCold : w.kimiCold
   }
   function agentShown(a) {
     return a === "claude" ? showClaude : a === "codex" ? showCodex
-      : a === "grok" ? showGrok : a === "kimi" ? showKimi : a === "zcode" ? showZcode : a === "agy" ? showAgy : a === "hex" ? hexShown : false
+      : a === "grok" ? showGrok : a === "kimi" ? showKimi : a === "zcode" ? showZcode : a === "agy" ? showAgy : a === "opencode" ? showOpencode : a === "hex" ? hexShown : false
   }
   // hex: a shared Ollama box this machine only calls over HTTP. Shown once it
   // has logged a request or Burn Bar was told where it lives, and independent
@@ -1049,7 +1053,7 @@ Panel {
     return ""
   }
   readonly property int cardCount: (showClaude ? 1 : 0) + (showCodex ? 1 : 0) + (showGrok ? 1 : 0)
-    + (showKimi ? 1 : 0) + (showZcode ? 1 : 0) + (showAgy ? 1 : 0) + (showLocal ? 1 : 0) + (hexShown ? 1 : 0)
+    + (showKimi ? 1 : 0) + (showZcode ? 1 : 0) + (showAgy ? 1 : 0) + (showOpencode ? 1 : 0) + (showLocal ? 1 : 0) + (hexShown ? 1 : 0)
 
   // The 5-hour window is opt-in here: the weekly and monthly windows are the
   // ones that usually end a working day. Urgent sessions always have their
@@ -3127,14 +3131,16 @@ Panel {
                 + (panel.showGrok ? panel.svc.grokTurns : 0)
                 + (panel.showKimi ? panel.svc.kimiTurns : 0)
                 + (panel.showZcode ? panel.svc.zcodeTurns : 0)
-                + (panel.showAgy ? panel.svc.agyTurns : 0) : 0)) + " turns  ·  "
+                + (panel.showAgy ? panel.svc.agyTurns : 0)
+                + (panel.showOpencode ? panel.svc.opencodeTurns : 0) : 0)) + " turns  ·  "
             + ((panel.svc
               ? (panel.showClaude ? panel.svc.claudeSessions : 0)
                 + (panel.showCodex ? panel.svc.codexSessions : 0)
                 + (panel.showGrok ? panel.svc.grokSessions : 0)
                 + (panel.showKimi ? panel.svc.kimiSessions : 0)
                 + (panel.showZcode ? panel.svc.zcodeSessions : 0)
-                + (panel.showAgy ? panel.svc.agySessions : 0) : 0)) + " sessions"
+                + (panel.showAgy ? panel.svc.agySessions : 0)
+                + (panel.showOpencode ? panel.svc.opencodeSessions : 0) : 0)) + " sessions"
             + (panel.showLocal && panel.localTokens ? "  ·  " + Math.round(panel.offload * 100) + "% kept on " + panel.boxName
               : !panel.showLocal && panel.hexShown && panel.svc && panel.svc.hexTurns > 0
                 ? "  ·  " + Math.round(panel.svc.hexShare * 100) + "% kept on hex" : "")
@@ -3145,14 +3151,16 @@ Panel {
                 + (panel.showGrok ? panel.rateNow("grok") : 0)
                 + (panel.showKimi ? panel.rateNow("kimi") : 0)
                 + (panel.showZcode ? panel.rateNow("zcode") : 0)
-                + (panel.showAgy ? panel.rateNow("agy") : 0)) + "/min last 5m  ·  "
+                + (panel.showAgy ? panel.rateNow("agy") : 0)
+                + (panel.showOpencode ? panel.rateNow("opencode") : 0)) + "/min last 5m  ·  "
               + panel.widget.compact(
                 (panel.showClaude ? panel.rateHour("claude") : 0)
                 + (panel.showCodex ? panel.rateHour("codex") : 0)
                 + (panel.showGrok ? panel.rateHour("grok") : 0)
                 + (panel.showKimi ? panel.rateHour("kimi") : 0)
                 + (panel.showZcode ? panel.rateHour("zcode") : 0)
-                + (panel.showAgy ? panel.rateHour("agy") : 0)) + "/min last hour"
+                + (panel.showAgy ? panel.rateHour("agy") : 0)
+                + (panel.showOpencode ? panel.rateHour("opencode") : 0)) + "/min last hour"
               // Narrow headers need the space for the full title. Each card
               // already shows its own last activity.
               + (width < Style.space(1020) ? "" : "  ·  active " + panel.agoText(Math.max(
@@ -3161,7 +3169,8 @@ Panel {
                 panel.showGrok ? panel.svc.grokLastAt : 0,
                 panel.showKimi ? panel.svc.kimiLastAt : 0,
                 panel.showZcode ? panel.svc.zcodeLastAt : 0,
-                panel.showAgy ? panel.svc.agyLastAt : 0)))
+                panel.showAgy ? panel.svc.agyLastAt : 0,
+                panel.showOpencode ? panel.svc.opencodeLastAt : 0)))
             : ""
           foreground: panel.foreground
           fontFamily: panel.fontFamily
@@ -3179,7 +3188,8 @@ Panel {
                       + (panel.showGrok ? panel.svc.grokTotal : 0)
                       + (panel.showKimi ? panel.svc.kimiTotal : 0)
                       + (panel.showZcode ? panel.svc.zcodeTotal : 0)
-                      + (panel.showAgy ? panel.svc.agyTotal : 0) : 0
+                      + (panel.showAgy ? panel.svc.agyTotal : 0)
+                      + (panel.showOpencode ? panel.svc.opencodeTotal : 0) : 0
                   format: panel.widget.compact
                   color: panel.heading
                   font.pixelSize: Style.font.displayLarge

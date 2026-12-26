@@ -2419,21 +2419,32 @@ Panel {
           width: modelsScroll.width
           spacing: Style.space(panel.cardsWrapped ? 2 : panel.tight(4, 3, 2))
           Repeater {
-            model: card.active || card.agent === "hex" ? card.models : []
+            // Bind by length so 5s history reloads update rows in place
+            // without tearing down an active hover tooltip.
+            model: card.active || card.agent === "hex" ? card.models.length : 0
             delegate: RowLayout {
-              required property var modelData
-              readonly property real share: card.modelTotal > 0 ? modelData.tokens / card.modelTotal : 0
+              id: modelRow
+              required property int index
+              readonly property var modelEntry: index >= 0 && index < card.models.length ? card.models[index] : null
+              readonly property real share: modelEntry && card.modelTotal > 0 ? modelEntry.tokens / card.modelTotal : 0
               Layout.fillWidth: true
               spacing: Style.space(6)
               Body {
-                text: panel.prettyModel(modelData.id)
+                id: modelLabel
+                text: modelRow.modelEntry ? panel.prettyModel(modelRow.modelEntry.id) : ""
                 Layout.preferredWidth: Math.min(Style.space(92), Math.max(Style.space(56), card.width * 0.32))
                 Layout.minimumWidth: 0
+                HoverHandler { id: modelHover }
+                PanelToolTip {
+                  visible: modelHover.hovered && modelLabel.truncated && text !== ""
+                  text: modelRow.modelEntry ? panel.plainText(modelRow.modelEntry.id, 64) : ""
+                  delay: 300
+                }
               }
-              Gauge { fraction: share; accent: card.accent }
-              Caption { text: Math.round(share * 100) + "%"; Layout.preferredWidth: Style.space(28); horizontalAlignment: Text.AlignRight }
+              Gauge { fraction: modelRow.share; accent: card.accent }
+              Caption { text: Math.round(modelRow.share * 100) + "%"; Layout.preferredWidth: Style.space(28); horizontalAlignment: Text.AlignRight }
               Body {
-                text: card.warmMode ? panel.warmSpan(modelData.tokens) : panel.widget.compact(modelData.tokens)
+                text: !modelRow.modelEntry ? "" : card.warmMode ? panel.warmSpan(modelRow.modelEntry.tokens) : panel.widget.compact(modelRow.modelEntry.tokens)
                 color: card.accent
                 font.bold: true
                 Layout.preferredWidth: Style.space(card.warmMode ? 52 : 40)

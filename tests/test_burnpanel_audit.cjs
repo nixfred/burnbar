@@ -639,3 +639,11 @@ test('history preserves gaps and only flags light use with enough coverage', () 
   assert.equal(ctx.periodSummary(null,30).value, 'No data');
   assert.equal(ctx.periodSummary([{used:0,hours:24}],1).value, '0.0%');
 });
+
+test('truncated BY MODEL labels show full model ID in a plain-text PanelToolTip with stable delegates', () => {
+  const listBlock = extractBlock(qml, 'id: modelsList');
+  assert.match(listBlock, /Repeater\s*\{[\s\S]*?model:\s*card\.active \|\| card\.agent === "hex" \? card\.models\.length : 0/);
+  assert.match(listBlock, /HoverHandler\s*\{\s*id:\s*modelHover\s*\}/);
+  assert.match(listBlock, /PanelToolTip\s*\{[\s\S]*?visible:\s*modelHover\.hovered && modelLabel\.truncated && text !== ""/);
+  assert.match(listBlock, /text:\s*modelRow\.modelEntry \? panel\.plainText\(modelRow\.modelEntry\.id, 64\) : ""/);
+});

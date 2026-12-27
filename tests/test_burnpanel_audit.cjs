@@ -1,7 +1,7 @@
 // Regression and Law 17 layout-budget suite for BurnPanel.qml, README.md, and
 // SECURITY.md. Extracts pure helpers from BurnPanel.qml into node:vm where
 // behaviour is tested, and checks the QML structure and exact pixel math for
-// 1-row and 2-row card layouts across 1600x1000 logical and 1920x1080 screens.
+// single-row card layouts across 1600x1000 logical and 1920x1080 screens.
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -50,11 +50,11 @@ function extractBlock(src, anchor) {
   throw new Error("unbalanced block at " + anchor);
 }
 
-// ── PNL-1 & PNL-2: Law 17 density, fitCheck, wrapping, and pixel height math ─
+// ── PNL-1 & PNL-2: Law 17 density, fitCheck, single row, and pixel height math ─
 
 test("PNL-1: localCard responds to panel.tight() across margins, spacing, tiles, traces, and resident list", () => {
   const statTile = extractBlock(qml, "component StatTile:");
-  assert.match(statTile, /implicitHeight:\s*Style\.space\(panel\.cardsWrapped\s*\?\s*44\s*:\s*panel\.tight\(66,\s*56,\s*48\)\)/);
+  assert.match(statTile, /implicitHeight:\s*Style\.space\(panel\.compactCards\s*\?\s*44\s*:\s*panel\.tight\(66,\s*56,\s*48\)\)/);
   assert.match(statTile, /anchors\.margins:\s*Style\.space\(panel\.tight\(8,\s*6,\s*4\)\)/);
 
   const trace = extractBlock(qml, "component Trace:");
@@ -62,10 +62,11 @@ test("PNL-1: localCard responds to panel.tight() across margins, spacing, tiles,
 
   assert.match(qml, /readonly property int maxRows:\s*panel\.tight\(6,\s*3,\s*2\)/);
 
+  const cardBody = extractBlock(qml, "component CardBody:");
+  assert.match(cardBody, /readonly property int inset:.*panel\.tight\(13, 11, 10\)/);
+  assert.match(cardBody, /spacing:\s*Style\.space\(panel\.compactCards\s*\?\s*3\s*:\s*panel\.tight\(8,\s*6,\s*4\)\)/);
+  assert.match(cardBody, /clip:\s*true/);
   const localBody = extractBlock(qml, "id: localBody");
-  assert.match(localBody, /anchors\.margins:\s*Style\.space\(panel\.tight\(13,\s*11,\s*10\)\)/);
-  assert.match(localBody, /spacing:\s*Style\.space\(panel\.cardsWrapped\s*\?\s*3\s*:\s*panel\.tight\(8,\s*6,\s*4\)\)/);
-  assert.match(localBody, /clip:\s*true/);
   assert.match(localBody, /id:\s*residentScroll/);
   assert.match(localBody, /flickableDirection:\s*Flickable\.VerticalFlick/);
   assert.match(localBody, /boundsBehavior:\s*Flickable\.StopAtBounds/);
@@ -106,18 +107,58 @@ test("PNL-1: fitCheck clamps room to Style.space(960) and advances squeeze direc
   assert.equal(mid.density, 2);
 });
 
-test("PNL-2: cards wrap cleanly into a 2-row GridLayout with acyclic width bindings and responsive inner layouts", () => {
-  // targetColumns / panelWidth must NOT reference cardsWrapped or kpanel.contentWidth (no binding loop).
-  const panelWidthLine = qml.match(/readonly property int targetColumns:[^\n]*\n\s*readonly property int panelWidth:[^\n]*/);
-  assert.ok(panelWidthLine, "targetColumns and panelWidth found");
-  assert.ok(!/cardsWrapped|contentWidth/.test(panelWidthLine[0]), "panelWidth must not depend on cardsWrapped/contentWidth");
+test("PNL-2: one row shares the fitted width across all visible cards", () => {
+  assert.match(qml, /RowLayout \{\s*id: cards\s+Layout\.fillWidth: true/);
+  assert.doesNotMatch(qml, /cardsWrapped|cardColumns|targetColumns/);
+  const row = extractBlock(qml, "id: cards");
+  assert.match(row, /Layout\.fillHeight: true\s+Layout\.minimumHeight: 0/);
+  assert.match(extractBlock(qml, "id: content"), /height: Math\.min\(implicitHeight, parent\.height\)/);
+  assert.match(row, /model: panel\.widget\.laneOrder\.concat\(\["hex"\]\)/);
+  assert.match(row, /id: localCard\s+visible: panel\.showLocal/);
+  for (const anchor of ["component SubCard:", "id: localCard"]) {
+    const card = extractBlock(qml, anchor);
+    assert.match(card, /Layout\.fillWidth: visible/);
+    assert.match(card, /Layout\.preferredWidth: visible \? 1 : 0/);
+    assert.match(card, /Layout\.minimumWidth: 0/);
+    assert.match(card, /CardBody \{/);
+  }
+  assert.match(qml, /ColumnLayout \{\s*id: budgetGrid/);
+  assert.match(qml, /ColumnLayout \{\s*id: burnGrid/);
+  assert.match(qml, /readonly property int density:\s*compactCards \? 2 :/);
 
-  assert.match(qml, /readonly property bool cardsWrapped:\s*cardCount > 5[\s\S]*kpanel\.contentWidth \/ Math\.max\(1,\s*cardCount\) < Style\.space\(240\)/);
-  assert.match(qml, /readonly property int cardColumns:\s*cardsWrapped \? Math\.max\(1,\s*Math\.ceil\(cardCount \/ 2\)\) : Math\.max\(1,\s*cardCount\)/);
-  assert.match(qml, /readonly property int density:\s*cardsWrapped \? 2 :/);
-
-  // GridLayout for cards.
-  assert.match(qml, /GridLayout \{\s*id: cards[\s\S]*columns: panel\.cardColumns/);
+  // Evaluate the actual width and fit expressions. A column count derived
+  // from the fitted width would create a binding loop on open.
+  const body = extractBlock(qml, "component CardBody:");
+  function binding(src, name) {
+    const found = src.match(new RegExp("\\b" + name + ": ([^\\n]+)"));
+    assert.ok(found, "missing binding " + name);
+    return new vm.Script(found[1]);
+  }
+  const panelWidth = binding(qml, "panelWidth");
+  const gap = binding(row, "spacing");
+  const inset = binding(body, "inset");
+  const innerWidth = binding(body, "innerWidth");
+  const width = binding(body, "width");
+  const scale = binding(body, "scale");
+  for (const [screen, font, edge] of [[1600,16,54], [1920,19,60], [3840,12,44]]) {
+    const ctx = vm.createContext({Style: {space: n => Math.round(n * font / 12)},
+      panel: {tight: (a,b,c) => c}, parent: {}, innerHeight: 700, implicitHeight: 540});
+    for (let n = 1; n <= 8; n++) {
+      ctx.cardCount = n;
+      const requested = panelWidth.runInContext(ctx);
+      assert.ok(requested >= ctx.Style.space(396 * n), "each lane gets a full share before fitting");
+      const room = Math.min(screen, requested) - edge;
+      const gaps = (n - 1) * gap.runInContext(ctx);
+      ctx.parent.width = Math.floor((room - gaps) / n);
+      ctx.inset = inset.runInContext(ctx);
+      ctx.innerWidth = innerWidth.runInContext(ctx);
+      ctx.width = width.runInContext(ctx);
+      const factor = scale.runInContext(ctx);
+      assert.ok(factor > 0 && factor <= 1);
+      if (n <= 5) assert.equal(factor, 1, "five cards need no scaling");
+      assert.ok(Math.abs(ctx.width * factor + 2 * ctx.inset - ctx.parent.width) < 0.01);
+    }
+  }
 
   // Responsive BY MODEL / BY CLIENT label width.
   const responsiveMatches = qml.match(/Layout\.preferredWidth:\s*Math\.min\(Style\.space\(92\),\s*Math\.max\(Style\.space\(56\),\s*card\.width \* 0\.32\)\)/g) || [];
@@ -138,25 +179,24 @@ test("PNL-2: cards wrap cleanly into a 2-row GridLayout with acyclic width bindi
   assert.ok(!/\bclip:\s*true\b/.test(subCardOuter), "SubCard outer Rectangle must not clip CardGlow");
   const localCardOuter = qml.slice(qml.indexOf("id: localCard"), qml.indexOf("id: localBody"));
   assert.ok(!/\bclip:\s*true\b/.test(localCardOuter), "localCard outer Rectangle must not clip CardGlow");
-  const bodyBlock = extractBlock(qml, "id: body");
-  assert.match(bodyBlock, /\bclip:\s*true\b/);
+  assert.match(body, /\bclip:\s*true\b/);
 });
 
-test("Law 17 pixel-height budget: 1-row and 2-row worst-case panels fit inside 1600x1000 logical and 1920x1080 without clipping", () => {
+test("Law 17 pixel-height budget: regular and compact rows fit inside 1600x1000 logical and 1920x1080 without clipping", () => {
   // Parse the exact height parameters declared in BurnPanel.qml so any future
   // drift in QML sizes fails this test automatically.
   const tight = (d, a, b, c) => (d === 0 ? a : d === 1 ? b : c);
 
-  const burndownM = qml.match(/component Burndown:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.cardsWrapped \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
-  const burnBarsM = qml.match(/component BurnBars:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.cardsWrapped \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
-  const statTileM = qml.match(/component StatTile:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.cardsWrapped \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
+  const burndownM = qml.match(/component Burndown:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.compactCards \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
+  const burnBarsM = qml.match(/component BurnBars:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.compactCards \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
+  const statTileM = qml.match(/component StatTile:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.compactCards \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
   const traceM = qml.match(/component Trace:[\s\S]*?implicitHeight:\s*Style\.space\(panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
-  const standingM = qml.match(/id: standing[\s\S]*?implicitHeight:\s*Style\.space\(panel\.cardsWrapped \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
+  const standingM = qml.match(/id: standing[\s\S]*?implicitHeight:\s*Style\.space\(panel\.compactCards \? (\d+) : panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\)/);
   const guideM = qml.match(/id: guideBar[\s\S]*?implicitHeight:\s*visible \? Style\.space\(panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)\) : 0/);
   const maxRowsM = qml.match(/readonly property int maxRows:\s*panel\.tight\((\d+),\s*(\d+),\s*(\d+)\)/);
   const windowsCapM = qml.match(/id: windowsScroll[\s\S]*?Style\.space\((\d+)\)/);
   const modelsCapM = qml.match(/id: modelsScroll[\s\S]*?Style\.space\((\d+)\)/);
-  const residentCapM = qml.match(/id: residentScroll[\s\S]*?panel\.cardsWrapped \? (\d+) : panel\.maxRows \* (\d+)/);
+  const residentCapM = qml.match(/id: residentScroll[\s\S]*?panel\.compactCards \? (\d+) : panel\.maxRows \* (\d+)/);
 
   assert.ok(burndownM && burnBarsM && statTileM && traceM && standingM && guideM && maxRowsM && windowsCapM && modelsCapM && residentCapM);
 
@@ -173,52 +213,53 @@ test("Law 17 pixel-height budget: 1-row and 2-row worst-case panels fit inside 1
     return hero + guide + sep + footer + about + gaps;
   }
 
-  function localCardHeight(density, wrapped) {
+  function localCardHeight(density, compact) {
     const marginY = 2 * tight(density, 13, 11, 10);
-    const sp = wrapped ? 3 : tight(density, 8, 6, 4);
+    const sp = compact ? 3 : tight(density, 8, 6, 4);
     const header = 28;
-    const tokensBlock = 18 + 5 + (wrapped ? 26 : 30) + 2 * sp;
-    const tileH = wrapped ? num(statTileM, 1) : tight(density, num(statTileM, 2), num(statTileM, 3), num(statTileM, 4));
-    const tileRows = wrapped ? 2 : 3;
+    const tokensBlock = 18 + 5 + (compact ? 26 : 30) + 2 * sp;
+    const tileH = compact ? num(statTileM, 1) : tight(density, num(statTileM, 2), num(statTileM, 3), num(statTileM, 4));
+    const tileRows = 3;
     const tileGap = tight(density, 6, 5, 4);
     const tilesH = tileRows * tileH + (tileRows - 1) * tileGap;
     const traceH = 14 + (density >= 2 ? 2 : 3) + tight(density, num(traceM, 1), num(traceM, 2), num(traceM, 3));
-    const tracesH = wrapped ? traceH : 2 * traceH + tight(density, 8, 6, 4);
+    const tracesH = 2 * traceH + sp;
     const maxR = tight(density, num(maxRowsM, 1), num(maxRowsM, 2), num(maxRowsM, 3));
     // Bounded resident list box (even with 12 loaded models, never exceeds cap).
-    const residentCap = wrapped ? num(residentCapM, 1) : maxR * num(residentCapM, 2);
+    const residentCap = compact ? num(residentCapM, 1) : maxR * num(residentCapM, 2);
     const residentBlock = 18 + sp + residentCap;
-    const controlBlock = wrapped ? (18 + sp + 34) : (18 + sp + 44 + sp + 32);
+    const controlBlock = 18 + sp + (compact ? 30 : 44) + sp + 32;
     const note = 15;
     const topLevelGaps = 7 * sp;
     return marginY + header + tokensBlock + tilesH + tracesH + residentBlock + controlBlock + note + topLevelGaps;
   }
 
-  function worstSubCardHeight(density, wrapped, { hot5h = true, windows = 3 } = {}) {
+  function worstSubCardHeight(density, compact, { hot5h = true, windows = 3 } = {}) {
     const marginY = 2 * tight(density, 13, 11, 10);
-    const sp = wrapped ? 3 : tight(density, 8, 6, 4);
+    const sp = compact ? 3 : tight(density, 8, 6, 4);
     const header = 20;
-    const accountLine = wrapped ? 0 : 15 + sp;
-    const standing = wrapped ? num(standingM, 1) : tight(density, num(standingM, 2), num(standingM, 3), num(standingM, 4));
+    const accountLine = 15 + sp;
+    const standing = compact ? num(standingM, 1) : tight(density, num(standingM, 2), num(standingM, 3), num(standingM, 4));
     const shortWin = hot5h ? standing + sp : 0;
-    const hero = wrapped ? 28 : 34;
+    const hero = compact ? 28 : 34;
 
-    const bdH = wrapped ? num(burndownM, 1) : tight(density, num(burndownM, 2), num(burndownM, 3), num(burndownM, 4));
-    const burndownCol = 14 + 2 + bdH + 2 + (wrapped ? 28 : 32);
-    const winRaw = windows * 25 + Math.max(0, windows - 1) * (wrapped ? 3 : tight(density, 6, 4, 3));
-    const winBox = wrapped ? Math.min(winRaw, num(windowsCapM, 1)) : winRaw;
+    const bdH = compact ? num(burndownM, 1) : tight(density, num(burndownM, 2), num(burndownM, 3), num(burndownM, 4));
+    const burndownCol = 14 + 2 + bdH + 2 + (compact ? 28 : 32);
+    const winRaw = windows * 25 + Math.max(0, windows - 1) * (compact ? 3 : tight(density, 6, 4, 3));
+    const winBox = compact ? Math.min(winRaw, num(windowsCapM, 1)) : winRaw;
     const windowsCol = winBox;
-    const budgetGrid = wrapped ? Math.max(burndownCol, windowsCol) : burndownCol + sp + windowsCol;
+    const budgetGrid = burndownCol + sp + windowsCol;
 
-    const bbH = wrapped ? num(burnBarsM, 1) : tight(density, num(burnBarsM, 2), num(burnBarsM, 3), num(burnBarsM, 4));
+    const bbH = compact ? num(burnBarsM, 1) : tight(density, num(burnBarsM, 2), num(burnBarsM, 3), num(burnBarsM, 4));
     const burnCol = 14 + 2 + 26 + 2 + bbH;
-    const mixCol = 14 + 2 + (wrapped ? 6 : 8) + 2 + 14;
-    const burnGrid = wrapped ? Math.max(burnCol, mixCol) : burnCol + sp + mixCol;
+    const mixCol = 14 + 2 + (compact ? 6 : 8) + 2 + 14;
+    const burnGrid = burnCol + sp + mixCol;
 
-    const modelsBox = wrapped ? num(modelsCapM, 1) : 4 * 18 + 3 * tight(density, 4, 3, 2);
+    const modelsBox = compact ? num(modelsCapM, 1) : 4 * 18 + 3 * tight(density, 4, 3, 2);
     const modelsBlock = 14 + sp + modelsBox;
-    const footer = 14;
-    const topLevelGaps = 6 * sp;
+    const footer = compact ? 28 : 14;
+    const today = 16 + sp;
+    const topLevelGaps = 6 * sp + today;
     return marginY + header + accountLine + standing + shortWin + hero + budgetGrid + burnGrid + modelsBlock + footer + topLevelGaps;
   }
 
@@ -239,18 +280,20 @@ test("Law 17 pixel-height budget: 1-row and 2-row worst-case panels fit inside 1
     "1-row worst SubCard at density=2 must fit 1600x1000: got " + (chromeHeight(2) + worstSubCardHeight(2, false))
   );
 
-  // 2-row mode (6-8 cards, density=2, wrapped=true): row1 (worst hot Claude) + rowSpacing(8) + row2 (localCard).
-  const row1 = worstSubCardHeight(2, true, { hot5h: true, windows: 4 });
-  const row2 = Math.max(worstSubCardHeight(2, true, { hot5h: false, windows: 2 }), localCardHeight(2, true));
-  const twoRowTotal = chromeHeight(2) + row1 + 8 + row2;
-  assert.ok(
-    twoRowTotal <= USABLE_1600x1000,
-    `2-row cockpit must fit 1600x1000 logical (<=${USABLE_1600x1000}px): chrome=${chromeHeight(2)}, row1=${row1}, row2=${row2}, total=${twoRowTotal}`
-  );
-  assert.ok(
-    twoRowTotal <= USABLE_1080P_CAP,
-    `2-row cockpit must fit Style.space(960) cap (<=${USABLE_1080P_CAP}px): total=${twoRowTotal}`
-  );
+  // One row only needs the tallest card, even with all eight enabled.
+  const compactRow = Math.max(worstSubCardHeight(2, true, { windows: 4 }), localCardHeight(2, true));
+  const fit = extractBlock(qml, "component CardBody:").match(/\bscale: ([^\n]+)/)[1];
+  for (const [height, font] of [[USABLE_1600x1000, 16], [USABLE_1080P_CAP, 19]]) {
+    const fixed = Math.ceil((chromeHeight(2) + 20) * font / 12);
+    const innerHeight = height - fixed;
+    // Include a two-line status message in addition to the 5h warning.
+    for (const extra of [0, 28]) {
+      const implicitHeight = Math.ceil((compactRow - 20 + extra) * font / 12);
+      const factor = vm.runInNewContext(fit, {innerHeight, implicitHeight, innerWidth: 330, width: 330});
+      assert.ok(factor >= 0.9 && factor <= 1, "height alone must keep at least 90% of text size");
+      assert.ok(fixed + implicitHeight * factor <= height + 0.01, "footer must fit at font " + font);
+    }
+  }
 });
 
 // ── PNL-3: card.primary null guard ──────────────────────────────────────────
@@ -494,11 +537,12 @@ test("SVC-14: limitNote() excludes Kimi from omarchy-agent-usage-update unavaila
   }
 });
 
-test("PNL-15 / SVC-15: decodeURIComponent manifest path, free VRAM clamp, tight(26, 22, 20), Commons.Color qualification, card.account preserved", () => {
+test("PNL-15 / SVC-15: decodeURIComponent manifest path, free VRAM clamp, scaled card height, Commons.Color qualification, card.account preserved", () => {
   assert.match(qml, /path:\s*decodeURIComponent\(String\(Qt\.resolvedUrl\("manifest\.json"\)\)\.replace\(\/\^file:\\\/\\\/\/,\s*""\)\)/);
   assert.match(qml, /panel\.gb\(Math\.max\(0,\s*panel\.svc\.localVramTotalMb - panel\.svc\.localVramUsedMb\)\)/);
-  assert.match(qml, /implicitHeight:\s*visible \? body\.implicitHeight \+ Style\.space\(panel\.tight\(26,\s*22,\s*20\)\) : 0/);
-  assert.match(qml, /implicitHeight:\s*visible \? localBody\.implicitHeight \+ Style\.space\(panel\.tight\(26,\s*22,\s*20\)\) : 0/);
+  assert.match(qml, /implicitHeight:\s*visible \? body\.fullHeight : 0/);
+  assert.match(qml, /implicitHeight:\s*visible \? localBody\.fullHeight : 0/);
+  assert.match(qml, /fullHeight: Math\.ceil\(implicitHeight \* innerWidth \/ width\) \+ 2 \* inset/);
   assert.ok(qml.includes("card.account"), "card.account binding must be preserved");
 
   // Qt 6.12: every Color.* reference must be qualified as Commons.Color.*.

@@ -115,7 +115,7 @@ command -v node >/dev/null && {
   run_quiet "barwidget audit tests" node tests/test_barwidget_audit.cjs
   ok "barwidget audit: stretch regions, worstPace ranking, flames idle timers, lane focus"
   run_quiet "burnpanel audit tests" node tests/test_burnpanel_audit.cjs
-  ok "burnpanel audit: Law 17 density/wrapping, null guards, HEX card, Esc auto-repeat"
+  ok "burnpanel audit: single-row layout, fit, null guards, HEX card, Esc auto-repeat"
 }
 
 run_quiet "Zcode identity and retention" python3 -m unittest discover -s tests -p 'test_zcode.py' -q

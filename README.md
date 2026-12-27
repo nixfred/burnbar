@@ -1,6 +1,6 @@
 # Burn Bar 3.2
 
-[![Version](https://img.shields.io/badge/version-3.2.2-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.3.1-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Omarchy-Shell%20Plugin-ff7a18?style=flat-square&labelColor=0b111d)](manifest.json)
 [![Tests](https://img.shields.io/badge/tests-464%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
 [![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square&labelColor=0b111d)](LICENSE)
@@ -291,9 +291,9 @@ flame for the plan with the active five-hour warning pulses.
 ## The cockpit
 
 Click the strip to open the cards. The header shows the combined token total
-over the selected history window and each provider's share. The cards wrap
-into two rows when needed. Long quota and model lists scroll inside the card.
-The panel itself stays on one screen.
+over the selected history window. All visible cards share one row, including
+Hex and the local GPU. Narrow cards stack charts above their details. Only
+long quota, model and client lists scroll inside their cards.
 
 - **Budget** shows the remaining quota and sustainable rate. The graph plots
   usage against a dashed line for even spending. A second dashed line projects
@@ -362,7 +362,7 @@ models installed, none warm.
   generated counts and the model that did most of the work. The header offload
   share, the local GPU card's token summary, and the strip's local tooltip all
   carry the same numbers.
-- Six telemetry tiles (2×3 in single-row mode, 3×2 when cards wrap): GPU load
+- Six telemetry tiles in two columns show GPU load
   with the ollama processes' CPU share, power draw with the GPU rail underneath
   where available, temperature with a plain-language state, memory used of total
   with the models' share and free headroom, GPU clock against its ceiling, and
@@ -373,8 +373,8 @@ models installed, none warm.
   count, quantisation, family, the VRAM each one actually occupies, context
   length, and "evicts in" (or "pinned"), read from Ollama's own `expires_at`.
   Long lists scroll in place inside a bounded density-aware box so they never
-  push the footer off screen; subscription cards likewise show up to four models
-  under **BY MODEL** (bounded in place when cards wrap).
+  push the footer off screen. Subscription cards also keep the **BY MODEL**
+  list within the card.
 - *Model control*: pick any installed model and **Load & keep warm**
   (`keep_alive: -1`) or **Unload** (`keep_alive: 0`) without leaving the bar.
   A load first drops the box's page cache over ssh (see "On nano" below);
@@ -769,13 +769,12 @@ subscription orders and 256 combinations of visibility, gauges and local compute
   `/_meter/usage` restart persistence.
 - **Strip, cockpit & Law 17:** 256-subset lane allocation, crowded-bar yielding,
   guidance and 5-hour session heat, Pace Flames contrast and state ranking,
-  `Esc` auto-repeat focus guard, and exact pixel-height budgets proving 1-row
-  and 2-row worst-case cockpits fit `1600x1000` logical and `1920x1080` with
-  zero page scrolling or clipping.
+  `Esc` auto-repeat focus guard, and single-row layout checks for one to eight
+  cards at `1600x1000` logical and `1920x1080` with scaled fonts.
 
 ## Changes
 
-Hover over the strip or flames, or open the panel to see **Burn Bar v3.2.2**
+Hover over the strip or flames, or open the panel to see **Burn Bar v3.3.1**
 beside the token total. Setup shows the same installed version.
 See the [changelog](CHANGELOG.md) for release notes.
 

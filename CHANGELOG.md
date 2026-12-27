@@ -6,6 +6,12 @@
   now count, on this machine and on every machine in `sources`. They showed as
   zero because only `updates.jsonl` was read. These are exact per-turn counts.
 
+## 3.3.1 (2026-12-26)
+
+- All enabled cards stay in a single row, including Hex and the local GPU.
+  Charts and model controls stack inside each card to keep the footer visible
+  on displays with larger fonts.
+
 ## 3.3.0 (2026-12-19)
 
 ### Other machines (`sources`, PR #10 by @ianswope)

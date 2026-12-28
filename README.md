@@ -1,8 +1,8 @@
 # Burn Bar 3.2
 
-[![Version](https://img.shields.io/badge/version-3.3.1-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.4.0-00e5ff?style=flat-square&labelColor=0b111d)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Omarchy-Shell%20Plugin-ff7a18?style=flat-square&labelColor=0b111d)](manifest.json)
-[![Tests](https://img.shields.io/badge/tests-464%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
+[![Tests](https://img.shields.io/badge/tests-506%20passing-10b981?style=flat-square&labelColor=0b111d)](tests/test.sh)
 [![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square&labelColor=0b111d)](LICENSE)
 
 Burn Bar puts AI subscription usage, token activity and local compute in the
@@ -767,9 +767,10 @@ shrink loop or crowds right-edge icons.
 ./tests/test.sh
 ```
 
-The test suite covers 327 Python tests and 137 Node tests, plus an end-to-end
+The test suite covers 367 Python tests and 139 Node tests, plus an end-to-end
 synthetic fixture under a pinned clock. The layout tests exercise all 720
-subscription orders and 256 combinations of visibility, gauges and local compute.
+six-lane orders plus OpenCode Go placement at every slot and 512 combinations
+of visibility, gauges and local compute.
 
 - **Manifest & QML contracts:** `omarchy plugin validate` (skipped cleanly on
   headless hosts without `omarchy`), 1:1 `defaults`/`schema` parity, `bars` and
@@ -785,14 +786,14 @@ subscription orders and 256 combinations of visibility, gauges and local compute
   reading, NVIDIA/AMD/Tegra discovery, RFC 9112 request/response framing, body
   and concurrency bounds, rotation locking, >64 KiB JSON tail fallback, and
   `/_meter/usage` restart persistence.
-- **Strip, cockpit & Law 17:** 256-subset lane allocation, crowded-bar yielding,
+- **Strip, cockpit & Law 17:** 512-subset lane allocation, crowded-bar yielding,
   guidance and 5-hour session heat, Pace Flames contrast and state ranking,
-  `Esc` auto-repeat focus guard, and single-row layout checks for one to eight
+  `Esc` auto-repeat focus guard, and single-row layout checks for one to nine
   cards at `1600x1000` logical and `1920x1080` with scaled fonts.
 
 ## Changes
 
-Hover over the strip or flames, or open the panel to see **Burn Bar v3.3.1**
+Hover over the strip or flames, or open the panel to see **Burn Bar v3.4.0**
 beside the token total. Setup shows the same installed version.
 See the [changelog](CHANGELOG.md) for release notes.
 

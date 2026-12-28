@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 3.4.0 (2026-12-28)
 
-### OpenCode Go quota lane
+### OpenCode Go lane (PR #12 and PR #14 by @salmun-nister)
 - **New `opencode` (`OpenCode Go`) cloud lane:** Polls OpenCode Go's official
   Bearer-authenticated `https://opencode.ai/inference/go/v1/usage` endpoint in
   an isolated collector job for rolling (5-hour), weekly (7-day), and monthly
@@ -18,21 +18,33 @@
   and idle pre-window rolling `resetsAt` suppression.
 - **Local token burn (`opencode.db`):** Reads `opencode-go` assistant turns
   strictly read-only (`?mode=ro`, `PRAGMA query_only = ON`, `json_extract`
-  only — never selecting `data`, `part`, or `credential`, never falling back to
+  only, never selecting `data`, `part`, or `credential`, never falling back to
   `?immutable=1`) from `session_message` (v2) with v1 `message` fallback when
   `session_message` is absent/empty, folding reasoning tokens into output,
   caching by DB+WAL signature, decoupling local scanning (`opencode`) from the
   HTTPS quota job (`opencode_quota`), and supporting `--emit` remote sources.
 - **Tests:** `tests/test_opencode.py` (17 tests) and `tests/test_opencode_local.py`
-  (5 tests, both registered in `tests/test.sh`) covering meter parsing,
+  (6 tests, both registered in `tests/test.sh`) covering meter parsing,
   `rate-limited` floor, idle rolling suppression, hardened credential reads,
   redirect blocking, backoff, WAL-safe SQLite scanning, v1/v2 dedupe, reasoning
-  split, and privacy/secret-isolation sentinel checks.
+  split, decoupled delay handling, and privacy/secret-isolation sentinel checks.
 
-### Grok
+### Cockpit polish (PR #13 and PR #15 by @salmun-nister)
+- **Stop secondary quota bar flicker (PR #13):** Bound `windowsList`'s
+  `Repeater` by `card.windows.length` with null-safe indexing so 1-second
+  `panel.tick` and 5-second `history.json` updates refresh secondary quota rows
+  in place instead of recreating delegates and re-wiping `BudgetGauge` from 0%.
+- **Truncated `BY MODEL` hover tooltips (PR #15):** Added a plain-text themed
+  `PanelToolTip` (`HoverHandler`, 300 ms delay) on elided `BY MODEL` labels
+  showing the sanitized full model ID, with length-based `Repeater` delegates so
+  5-second reloads do not dismiss an active tooltip.
+
+### Grok (PR #16 by @ianswope, restoring #11)
 - Grok sessions that record usage in `~/.grok/agent-host/sessions/<id>/usage.json`
   now count, on this machine and on every machine in `sources`. They showed as
-  zero because only `updates.jsonl` was read. These are exact per-turn counts.
+  zero because only `updates.jsonl` was read. These are exact per-turn counts,
+  with cached reads kept in the split only and sessions containing both files
+  counted once from `usage.json`.
 
 ## 3.3.1 (2026-12-26)
 

@@ -76,9 +76,10 @@ class HexTests(unittest.TestCase):
 
     def collect(self, *args, now=NOW_MS):
         env = dict(os.environ, HOME=str(self.home), XDG_STATE_HOME=str(self.state),
-                   XDG_CACHE_HOME=str(self.home / "cache"), GROK_HOME=str(self.home / ".grok"),
+                   XDG_CACHE_HOME=str(self.home / "cache"), XDG_DATA_HOME=str(self.home / ".local" / "share"),
+                   GROK_HOME=str(self.home / ".grok"),
                    BURNBAR_NOW_MS=str(now), BURNBAR_NO_LOCAL="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
-        for name in ("BURNBAR_LOCAL_LEDGER", "BURNBAR_HEX_URL", "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        for name in ("KIMI_API_KEY", "OPENCODE_GO_API_KEY", "BURNBAR_LOCAL_LEDGER", "BURNBAR_HEX_URL", "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
             env.pop(name, None)
         subprocess.run([sys.executable, str(REPO / "bin" / "burnbar-collect"), "--window", "360", *args],
                        env=env, check=True, capture_output=True, timeout=30)

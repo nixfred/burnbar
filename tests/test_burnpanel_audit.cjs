@@ -691,3 +691,11 @@ test('secondary quota rows bind Repeater by length so tick/reload arrays do not 
   assert.match(listBlock, /required property int index/);
   assert.match(listBlock, /readonly property var limitRow:\s*index >= 0 && index < card\.windows\.length \? card\.windows\[index\] : null/);
 });
+
+test('truncated BY MODEL labels show full model ID in a plain-text PanelToolTip with stable delegates', () => {
+  const listBlock = extractBlock(qml, 'id: modelsList');
+  assert.match(listBlock, /Repeater\s*\{[\s\S]*?model:\s*card\.active \|\| card\.agent === "hex" \? card\.models\.length : 0/);
+  assert.match(listBlock, /HoverHandler\s*\{\s*id:\s*modelHover\s*\}/);
+  assert.match(listBlock, /PanelToolTip\s*\{[\s\S]*?visible:\s*modelHover\.hovered && modelLabel\.truncated && text !== ""/);
+  assert.match(listBlock, /text:\s*modelRow\.modelEntry \? panel\.plainText\(modelRow\.modelEntry\.id, 64\) : ""/);
+});

@@ -145,6 +145,7 @@ Panel {
     function onKimiPulseChanged() { if (panel.opened) chartImpact.restart() }
     function onZcodePulseChanged() { if (panel.opened) chartImpact.restart() }
     function onAgyPulseChanged() { if (panel.opened) chartImpact.restart() }
+    function onOpencodePulseChanged() { if (panel.opened) chartImpact.restart() }
   }
 
   // Left→right stagger for a row of n bars.

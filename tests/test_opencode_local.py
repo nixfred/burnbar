@@ -336,6 +336,67 @@ class OpenCodeLocalTokenTests(unittest.TestCase):
         self.assertEqual(ns["opencode"].total, 0)
         self.assertFalse(ns["opencode_seen"])
 
+    def test_delayed_local_scan_does_not_clobber_fresh_opencode_quota(self):
+        tree = ast.parse(SRC)
+        want_fn = {"assemble"}
+        want_cls = {"Agent"}
+        body = [
+            n for n in tree.body
+            if isinstance(n, (ast.Import, ast.ImportFrom))
+            or (isinstance(n, ast.FunctionDef) and n.name in want_fn)
+            or (isinstance(n, ast.ClassDef) and n.name in want_cls)
+        ]
+        ns = {}
+        exec(compile(ast.Module(body=body, type_ignores=[]), "<assemble>", "exec"), ns)
+        ns["now_ms"] = self.now_ms
+        ns["WINDOW_MIN"] = 300
+        ns["BUCKET_MS"] = 15 * 60_000
+        ns["BUCKETS"] = 1
+        ns["buckets"] = [{"t": self.now_ms, "claude": 0, "codex": 0, "grok": 0, "kimi": 0,
+                          "zcode": 0, "agy": 0, "opencode": 0, "local": 0, "hex": 0, "hexGb": 0}]
+        ns["READERS"] = {k: (lambda: ("", "")) for k in ("claude", "codex", "grok", "kimi", "zcode", "agy", "opencode")}
+        ns["JOBS"] = {k: None for k in ("claude", "codex", "grok", "kimi", "zcode", "agy", "opencode", "opencode_quota", "local", "box")}
+        ns["sources_state"] = {}
+
+        base_results = {
+            "claude": {"claude": ns["Agent"]("claude").payload(), "kimi": ns["Agent"]("kimi").payload(), "presence": {}},
+            "codex": {"codex": ns["Agent"]("codex").payload(), "presence": {}},
+            "grok": {"grok": ns["Agent"]("grok").payload(), "presence": {}},
+            "kimi": {"quota": {}, "configured": False},
+            "zcode": {"zcode": ns["Agent"]("zcode").payload(), "presence": {}},
+            "agy": {"agy": ns["Agent"]("agy").payload(), "presence": {}},
+            "local": {"local": ns["Agent"]("local").payload(), "hex": ns["Agent"]("hex").payload()},
+            "box": {},
+        }
+        fresh_limits = [{"label": "Weekly (7-day)", "percent": 0.42, "resetsAt": "2027-01-01T00:00:00Z"}]
+        stale_prev = {
+            "presence": {"opencode": True},
+            "opencode": {"limits": [{"label": "Weekly (7-day)", "percent": 0.10, "resetsAt": ""}],
+                         "limitsMeasuredAt": self.now_ms - 600_000, "limitsLive": True},
+        }
+
+        # Local SQLite scan delayed while decoupled quota succeeded: fresh quota stays intact.
+        res_scan_delayed = dict(base_results, opencode_quota={
+            "quota": {"limits": fresh_limits, "limitsMeasuredAt": self.now_ms, "limitsLive": True, "limitsStatus": ""},
+            "configured": True,
+        })
+        out = ns["assemble"](res_scan_delayed, stale_prev)
+        self.assertNotIn("opencode", out["delayed"])
+        self.assertTrue(out["presence"]["opencode"])
+        self.assertEqual(out["opencode"]["limits"], fresh_limits)
+        self.assertEqual(out["opencode"]["limitsMeasuredAt"], self.now_ms)
+        self.assertEqual(out["opencode"]["limitsStatus"], "")
+
+        # Quota job delayed while local scan succeeded: quota falls back to previous and marks delayed.
+        res_quota_delayed = dict(base_results, opencode={
+            "opencode": ns["Agent"]("opencode").payload(),
+            "presence": {"opencode": True},
+        })
+        out2 = ns["assemble"](res_quota_delayed, stale_prev)
+        self.assertIn("opencode", out2["delayed"])
+        self.assertEqual(out2["opencode"]["limits"], stale_prev["opencode"]["limits"])
+        self.assertEqual(out2["opencode"]["limitsStatus"], "Delayed, retrying")
+
 
 if __name__ == "__main__":
     unittest.main()

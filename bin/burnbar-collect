@@ -4281,6 +4281,11 @@ def assemble(results, previous):
     for name in JOBS:
         if name in results:
             continue
+        if name == "opencode" and "opencode_quota" in results:
+            # Local SQLite scan timed out, but the decoupled quota job succeeded:
+            # keep prior presence without clobbering fresh quota measurements.
+            data["presence"]["opencode"] = bool((previous.get("presence") or {}).get("opencode") or data["presence"].get("opencode"))
+            continue
         if name == "opencode_quota":
             if "opencode" not in data["delayed"]:
                 data["delayed"].append("opencode")

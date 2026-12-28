@@ -143,7 +143,7 @@ test("PNL-2: one row shares the fitted width across all visible cards", () => {
   for (const [screen, font, edge] of [[1600,16,54], [1920,19,60], [3840,12,44]]) {
     const ctx = vm.createContext({Style: {space: n => Math.round(n * font / 12)},
       panel: {tight: (a,b,c) => c}, parent: {}, innerHeight: 700, implicitHeight: 540});
-    for (let n = 1; n <= 8; n++) {
+    for (let n = 1; n <= 9; n++) {
       ctx.cardCount = n;
       const requested = panelWidth.runInContext(ctx);
       assert.ok(requested >= ctx.Style.space(396 * n), "each lane gets a full share before fitting");
@@ -494,7 +494,7 @@ test("PNL-13: BURNDOWN header visibility tracks card.pace !== null", () => {
   assert.match(burndownCol, /RowLayout \{\s*Layout\.fillWidth:\s*true\s*visible:\s*card\.pace !== null[\s\S]*BURNDOWN/);
 });
 
-test("PNL-14 / SVC-13: Connections handles Kimi and Zcode pulses alongside Claude, Codex, Grok, and Agy", () => {
+test("PNL-14 / SVC-13: Connections handles Kimi, Zcode, and OpenCode pulses alongside Claude, Codex, Grok, and Agy", () => {
   const conn = extractBlock(qml, "target: panel.svc");
   for (const handler of [
     "onClaudePulseChanged",
@@ -503,6 +503,7 @@ test("PNL-14 / SVC-13: Connections handles Kimi and Zcode pulses alongside Claud
     "onKimiPulseChanged",
     "onZcodePulseChanged",
     "onAgyPulseChanged",
+    "onOpencodePulseChanged",
   ]) {
     assert.match(conn, new RegExp("function " + handler + "\\(\\)\\s*\\{\\s*if \\(panel\\.opened\\) chartImpact\\.restart\\(\\)\\s*\\}"));
   }
@@ -522,13 +523,15 @@ test("SVC-14: limitNote() excludes Kimi from omarchy-agent-usage-update unavaila
   vm.createContext(ctx);
   vm.runInContext(extractFunction(qml, "limitNote"), ctx);
 
-  // Kimi is refreshed via direct HTTPS in burnbar-collect, never omarchy-agent-usage-update.
-  const kimiFresh = ctx.limitNote(now - 60_000, "", "", true, true, "kimi");
-  assert.equal(kimiFresh.text, "");
-  assert.equal(kimiFresh.urgent, false);
+  // Kimi and OpenCode Go are refreshed via direct HTTPS in burnbar-collect, never omarchy-agent-usage-update.
+  for (const agent of ["kimi", "opencode"]) {
+    const fresh = ctx.limitNote(now - 60_000, "", "", true, true, agent);
+    assert.equal(fresh.text, "");
+    assert.equal(fresh.urgent, false);
 
-  const kimiStale = ctx.limitNote(now - 3_600_000, "", "", true, true, "kimi");
-  assert.ok(!kimiStale.text.includes("omarchy-agent-usage-update"), "Kimi must never show omarchy-agent-usage-update error");
+    const stale = ctx.limitNote(now - 3_600_000, "", "", true, true, agent);
+    assert.ok(!stale.text.includes("omarchy-agent-usage-update"), agent + " must never show omarchy-agent-usage-update error");
+  }
 
   // Claude, Codex, and Agy DO depend on omarchy-agent-usage-update.
   for (const agent of ["claude", "codex", "agy"]) {

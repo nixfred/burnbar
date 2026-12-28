@@ -29,6 +29,11 @@
   redirect blocking, backoff, WAL-safe SQLite scanning, v1/v2 dedupe, reasoning
   split, and privacy/secret-isolation sentinel checks.
 
+### Grok
+- Grok sessions that record usage in `~/.grok/agent-host/sessions/<id>/usage.json`
+  now count, on this machine and on every machine in `sources`. They showed as
+  zero because only `updates.jsonl` was read. These are exact per-turn counts.
+
 ## 3.3.1 (2026-12-26)
 
 - All enabled cards stay in a single row, including Hex and the local GPU.

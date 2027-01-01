@@ -403,6 +403,19 @@ Panel {
 
   readonly property bool localOnline: svc ? svc.localOnline : false
   readonly property bool localActive: svc ? svc.localActive : false
+  readonly property string localRuntimeName: svc ? svc.localRuntimeName : ""
+  onLocalRuntimeNameChanged: if (showLocal && opened && localRuntimeName !== "") refreshLocalModels()
+  readonly property var localCaps: svc && svc.localCapabilities && typeof svc.localCapabilities === "object"
+    ? svc.localCapabilities : ({})
+  readonly property bool localIsStrata: localRuntimeName === "strata"
+  readonly property bool localHasCatalog: localCaps.catalog !== false && !localIsStrata
+  readonly property bool localHasEviction: localCaps.eviction !== false && !localIsStrata
+  readonly property bool localHasModelVram: localCaps.modelVram !== false && !localIsStrata
+  readonly property string localRuntimeLabel: localIsStrata ? "Strata"
+    : localRuntimeName === "ollama" ? "Ollama" : "Local runner"
+  readonly property string localActionModel: localHasCatalog
+    ? selectedModel
+    : (svc && svc.localConfiguredModel !== "" ? svc.localConfiguredModel : selectedModel)
   readonly property color localState: !localOnline ? Commons.Color.urgent
     : localActive ? widget.localHot : widget.okGreen
   readonly property color powerColor: widget.emberAmber
@@ -415,9 +428,16 @@ Panel {
 
   function refreshLocalModels() {
     if (!panel.showLocal || listProc.running || !svc) return
-    listProc.command = ["python3", svc.localControlPath, "--url", svc.ollamaUrl, "--host", svc.localHost, "list"]
+    var rt = (svc.localRuntimeName === "ollama" || svc.localRuntimeName === "strata")
+      ? svc.localRuntimeName : svc.localRuntimeSetting
+    listProc.command = ["python3", svc.localControlPath, "--runtime", rt,
+      "--url", svc.ollamaUrl, "--strata-url", svc.strataUrl, "--host", svc.localHost, "list"]
     listProc.launched = false
     listProc.timedOut = false
+    listProc.exited = false
+    listProc.streamDone = false
+    listProc.stdoutBuf = ""
+    listProc.settled = false
     listKillTimer.stop()
     listProc.running = true
     listWatchdog.restart()
@@ -429,12 +449,20 @@ Panel {
   }
 
   function runLocalAction(action) {
-    if (localBusy || actionProc.running || selectedModel === "" || !svc) return
+    var target = panel.localActionModel
+    if (localBusy || actionProc.running || target === "" || !svc) return
     localBusy = true
-    localNote = (action === "load" ? "Warming " : "Unloading ") + selectedModel + "…"
-    actionProc.command = ["python3", svc.localControlPath, "--url", svc.ollamaUrl, "--host", svc.localHost, "--", action, selectedModel]
+    localNote = (action === "load" ? (panel.localIsStrata ? "Loading " : "Warming ") : "Unloading ") + target + "…"
+    var rt = (svc.localRuntimeName === "ollama" || svc.localRuntimeName === "strata")
+      ? svc.localRuntimeName : svc.localRuntimeSetting
+    actionProc.command = ["python3", svc.localControlPath, "--runtime", rt,
+      "--url", svc.ollamaUrl, "--strata-url", svc.strataUrl, "--host", svc.localHost, "--", action, target]
     actionProc.launched = false
     actionProc.timedOut = false
+    actionProc.exited = false
+    actionProc.streamDone = false
+    actionProc.stdoutBuf = ""
+    actionProc.settled = false
     actionKillTimer.stop()
     actionProc.running = true
     actionWatchdog.restart()
@@ -479,10 +507,26 @@ Panel {
     id: listProc
     property bool launched: false
     property bool timedOut: false
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: panel.parseLocalModels(text) }
+    property bool exited: false
+    property bool streamDone: false
+    property string stdoutBuf: ""
+    property bool settled: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        listProc.stdoutBuf = String(text || "")
+        listProc.streamDone = true
+        listProc.finishRun()
+      }
+    }
+    function finishRun() {
+      if (settled || !exited || (!timedOut && !streamDone)) return
+      settled = true
+      if (!timedOut) panel.parseLocalModels(stdoutBuf)
+    }
     onStarted: launched = true
-    onRunningChanged: if (!running && !launched) { listWatchdog.stop(); listKillTimer.stop(); panel.localNote = "python3 not found" }
-    onExited: { listWatchdog.stop(); listKillTimer.stop() }
+    onRunningChanged: if (!running && !launched) { listWatchdog.stop(); listKillTimer.stop(); settled = true; panel.localNote = "python3 not found" }
+    onExited: { listWatchdog.stop(); listKillTimer.stop(); exited = true; finishRun() }
   }
   Timer {
     id: listWatchdog
@@ -490,6 +534,7 @@ Panel {
     repeat: false
     onTriggered: if (listProc.running) {
       listProc.timedOut = true
+      listProc.settled = true
       listProc.signal(15)
       panel.localNote = "Model list timed out"
       listKillTimer.restart()
@@ -506,38 +551,53 @@ Panel {
     id: actionProc
     property bool launched: false
     property bool timedOut: false
+    property bool exited: false
+    property bool streamDone: false
+    property string stdoutBuf: ""
+    property bool settled: false
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        try {
-          var result = JSON.parse(String(text || ""))
-          panel.localNote = panel.plainText(result.ok ? result.message : result.error, 384)
-        } catch (e) {
-          if (!actionProc.timedOut) panel.localNote = "Ollama action failed"
-        }
+        actionProc.stdoutBuf = String(text || "")
+        actionProc.streamDone = true
+        actionProc.finishRun()
       }
     }
+    function finishRun() {
+      if (settled || !exited || (!timedOut && !streamDone)) return
+      settled = true
+      panel.localBusy = false
+      if (!timedOut) {
+        try {
+          var result = JSON.parse(String(stdoutBuf || ""))
+          panel.localNote = panel.plainText(result.ok ? result.message : result.error, 384)
+        } catch (e) {
+          panel.localNote = panel.localRuntimeLabel + " action failed"
+        }
+      }
+      settleTimer.restart()
+    }
     onStarted: launched = true
-    onRunningChanged: if (!running && !launched) { actionWatchdog.stop(); actionKillTimer.stop(); panel.localBusy = false; panel.localNote = "python3 not found" }
+    onRunningChanged: if (!running && !launched) { actionWatchdog.stop(); actionKillTimer.stop(); settled = true; panel.localBusy = false; panel.localNote = "python3 not found" }
     onExited: {
       actionWatchdog.stop()
       actionKillTimer.stop()
-      panel.localBusy = false
-      // Ollama reports a model as resident a beat after the call returns.
-      settleTimer.restart()
+      exited = true
+      finishRun()
     }
   }
-  // Warming a model on the Jetson takes 35-60 s, plus the cache drop before
-  // it; three minutes is the budget before the buttons are handed back.
+  // Warming a model on the Jetson (or loading a large MoE in Strata) takes
+  // tens of seconds; three minutes is the budget before the buttons return.
   Timer {
     id: actionWatchdog
     interval: 180000
     repeat: false
     onTriggered: if (actionProc.running) {
       actionProc.timedOut = true
+      actionProc.settled = true
       actionProc.signal(15)
       panel.localBusy = false
-      panel.localNote = "Ollama action timed out after 3 minutes"
+      panel.localNote = panel.localRuntimeLabel + " action timed out after 3 minutes"
       actionKillTimer.restart()
     }
   }
@@ -3435,13 +3495,19 @@ Panel {
                 Caption {
                   Layout.fillWidth: true
                   color: panel.svc && panel.localOnline && panel.svc.localTelemetryError !== "" ? Commons.Color.urgent : panel.dim
-                  text: !panel.svc ? ""
-                    : panel.localOnline && panel.svc.localTelemetryError !== ""
-                      ? "no hardware telemetry  ·  " + panel.svc.localTelemetryError
-                        + (panel.svc.localVersion !== "" ? "  ·  ollama " + panel.svc.localVersion : "")
-                      : (panel.svc.localGpuName !== "" ? panel.svc.localGpuName : "no telemetry yet")
-                        + "  ·  " + String(panel.svc.localBackend).toUpperCase()
-                        + (panel.svc.localVersion !== "" ? "  ·  ollama " + panel.svc.localVersion : "")
+                  text: {
+                    if (!panel.svc) return ""
+                    var rtTag = panel.svc.localVersion !== ""
+                      ? "  ·  " + panel.localRuntimeLabel.toLowerCase() + " " + panel.svc.localVersion
+                      : (panel.localRuntimeName !== "" ? "  ·  " + panel.localRuntimeLabel.toLowerCase() : "")
+                    if (panel.localOnline && panel.svc.localTelemetryError !== "")
+                      return "no hardware telemetry  ·  " + panel.svc.localTelemetryError + rtTag
+                    var gpu = panel.svc.localGpuName !== "" ? panel.svc.localGpuName : "no telemetry yet"
+                    var be = String(panel.svc.localBackend || "").toUpperCase()
+                    var showBe = be !== "" && be !== "NONE" && gpu.toUpperCase().indexOf(be) < 0
+                    return gpu + (showBe ? "  ·  " + be : "") + rtTag
+                      + (panel.svc.localAuthError !== "" ? "  ·  auth key needed" : "")
+                  }
                 }
               }
             }
@@ -3476,7 +3542,9 @@ Panel {
                 if (!s) return ""
                 if (!panel.localTokens) return s.localTokensReason !== ""
                   ? s.localTokensReason
-                  : "the Ollama journal is not readable from this account"
+                  : (panel.localIsStrata
+                    ? "Strata token metrics are unavailable"
+                    : "the Ollama journal is not readable from this account")
                 var sp = s.localTokensSplit || {}
                 var top = panel.topModel(s.localTokensByModel)
                 return panel.widget.compact(s.localTokensTotal) + " tokens burned on " + panel.boxName + " · "
@@ -3532,14 +3600,14 @@ Panel {
                   : panel.svc && panel.svc.localTempC >= 70 ? panel.widget.gaugeWarn : panel.widget.localHot
               }
               StatTile {
-                // Unified memory: the GPU and the OS draw from the same 8 GB.
+                // Unified memory: the GPU and the OS draw from the same pool.
                 caption: panel.compactCards ? "SHARED RAM" : "MEMORY  ·  UNIFIED"
                 value: panel.svc ? panel.svc.localVramUsedMb / 1024 : 0
                 format: function(v) { return panel.svc && panel.svc.localVramTotalMb > 0 ? v.toFixed(1) : "--" }
-                unit: "/ " + (panel.svc ? panel.gb(panel.svc.localVramTotalMb) : "--") + " GB"
+                unit: panel.svc && panel.svc.localVramTotalMb > 0 ? "/ " + panel.gb(panel.svc.localVramTotalMb) + " GB" : ""
                 sub: panel.svc && panel.svc.localVramTotalMb > 0
-                  ? "models " + panel.gb(panel.svc.localVramModelsMb) + " GB · free "
-                    + panel.gb(Math.max(0, panel.svc.localVramTotalMb - panel.svc.localVramUsedMb)) + " GB"
+                  ? (panel.localHasModelVram ? "models " + panel.gb(panel.svc.localVramModelsMb) + " GB · " : "")
+                    + "free " + panel.gb(Math.max(0, panel.svc.localVramTotalMb - panel.svc.localVramUsedMb)) + " GB"
                   : ""
                 fraction: panel.svc && panel.svc.localVramTotalMb > 0 ? panel.svc.localVramUsedMb / panel.svc.localVramTotalMb : -1
                 accent: panel.widget.localHot
@@ -3604,7 +3672,11 @@ Panel {
 
             Caption {
               visible: residentRepeater.count === 0
-              text: panel.localOnline ? "nothing warm: pick a model below and load it" : (panel.svc ? panel.svc.localError : "")
+              text: !panel.localOnline
+                ? (panel.svc ? panel.svc.localError : "")
+                : panel.localIsStrata && panel.svc && panel.svc.localConfiguredModel !== ""
+                  ? panel.plainText(panel.svc.localConfiguredModel, 64) + " is unloaded — click Load below"
+                  : "nothing warm: pick a model below and load it"
               Layout.fillWidth: true
               wrapMode: Text.WordWrap
               elide: Text.ElideNone
@@ -3640,9 +3712,11 @@ Panel {
                       Layout.fillWidth: true
                       Body { text: panel.plainText(modelData.name, 64); color: panel.widget.localHot; font.bold: true; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                       Caption {
-                        // "evicts in 4m" is the number that matters: it is when the
-                        // next request pays the load cost again.
+                        // Ollama reports an eviction deadline; Strata has no
+                        // keep-alive TTL so show its live model state instead.
                         text: {
+                          if (!panel.localHasEviction)
+                            return panel.localActive ? "inferencing" : "loaded"
                           var exp = Date.parse(String(modelData.expiresAt || ""))
                           if (!isFinite(exp) || exp <= 0) return "pinned"
                           return exp - Date.now() > 315360000000
@@ -3665,7 +3739,9 @@ Panel {
 
             PanelSectionHeader {
               Layout.fillWidth: true
-              text: "MODEL CONTROL  ·  " + panel.localOptions.length + " INSTALLED"
+              text: panel.localHasCatalog
+                ? "MODEL CONTROL  ·  " + panel.localOptions.length + " INSTALLED"
+                : "MODEL CONTROL  ·  " + panel.localRuntimeLabel.toUpperCase()
               foreground: panel.foreground
               fontFamily: panel.fontFamily
             }
@@ -3676,6 +3752,7 @@ Panel {
 
               SearchableDropdown {
                 id: modelPicker
+                visible: panel.localHasCatalog
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 label: panel.compactCards ? "" : "Installed Ollama model"
@@ -3687,24 +3764,53 @@ Panel {
               }
 
               RowLayout {
+                visible: !panel.localHasCatalog
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+                Body {
+                  Layout.fillWidth: true
+                  Layout.minimumWidth: 0
+                  text: panel.plainText(panel.localActionModel || "no model configured", 64)
+                  color: panel.foreground
+                  font.bold: true
+                }
+                Caption {
+                  text: !panel.localOnline ? "offline"
+                    : panel.localActive ? "inferencing"
+                    : (panel.svc && panel.svc.localModelCount > 0 ? "loaded" : "unloaded")
+                  color: panel.localState
+                }
+              }
+
+              RowLayout {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
                 spacing: Style.space(panel.tight(8, 6, 4))
                 Button {
-                  text: panel.localBusy ? "Working…" : (panel.compactCards ? "Load" : "Load & keep warm")
-                  enabled: !panel.localBusy && panel.localOnline && panel.selectedModel !== ""
+                  text: panel.localBusy ? "Working…" : (!panel.localHasCatalog || panel.compactCards ? "Load" : "Load & keep warm")
+                  enabled: !panel.localBusy && panel.localOnline && panel.localActionModel !== ""
+                    && (panel.localHasCatalog || !panel.svc || panel.svc.localModelCount === 0)
                   Layout.minimumWidth: 0
                   clip: true
                   onClicked: panel.runLocalAction("load")
                 }
                 Button {
                   text: "Unload"
-                  enabled: !panel.localBusy && panel.localOnline && panel.selectedModel !== ""
+                  enabled: !panel.localBusy && panel.localOnline && panel.localActionModel !== ""
+                    && (panel.localHasCatalog || (panel.svc && panel.svc.localModelCount > 0 && !panel.localActive))
                   Layout.minimumWidth: 0
                   clip: true
                   onClicked: panel.runLocalAction("unload")
                 }
                 Item { Layout.fillWidth: true }
+              }
+
+              Caption {
+                visible: !panel.localHasCatalog && panel.localActive
+                Layout.fillWidth: true
+                text: "Busy — wait for the running request to finish before unloading"
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
               }
             }
 

@@ -41,7 +41,9 @@ jq -e '
   .barWidget.defaults.showAccounts == true and
   (.barWidget.schema | map(.key) | index("showAccounts")) != null and
   (.barWidget.schema | map(.key) | index("localThreshold")) != null and
+  (.barWidget.schema | map(.key) | index("localRuntime")) != null and
   (.barWidget.schema | map(.key) | index("ollamaUrl")) != null and
+  (.barWidget.schema | map(.key) | index("strataUrl")) != null and
   (.barWidget.schema | map(.key) | index("localHost")) != null and
   (.barWidget.schema | map(.key) | index("meterUnit")) != null and
   (.barWidget.schema | map(.key) | index("ollamaUnit")) == null
@@ -142,12 +144,15 @@ ok "collector audit: early lock, zero-time resets, Kimi hardening, journal curso
 run_quiet "local telemetry and meter audit tests" python3 -m unittest discover -s tests -p 'test_local_meter_audit.py' -q
 ok "local & meter audit: ssh sh -s, /proc UTF-8, HTTP/1.1 framing, rotation lock, install hardening"
 
+run_quiet "Strata local runtime status, control, and metering tests" python3 -m unittest discover -s tests -p 'test_strata.py' -q
+ok "Strata: /health fingerprint, auto tie-breaker, auth/redirect hardening, control, native metrics"
+
 # --help is a question, not a run: it must describe the flags and exit without
 # creating a state directory or touching history.json.
 help_state="$(mktemp -d)"
 help_out=$(XDG_STATE_HOME="$help_state" XDG_CACHE_HOME="$help_state/cache" XDG_DATA_HOME="$help_state/share" \
   python3 bin/burnbar-collect --help) || fail "--help exited non-zero"
-for flag in --window --buckets --no-local --meter-host --meter-unit --hex-url --print; do
+for flag in --window --buckets --no-local --meter-host --meter-unit --local-runtime --strata-url --ollama-url --hex-url --print; do
   grep -q -- "$flag" <<<"$help_out" || fail "--help does not document $flag"
 done
 [ -z "$(find "$help_state" -type f 2>/dev/null)" ] || fail "--help collected instead of just printing"

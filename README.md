@@ -354,33 +354,42 @@ models installed, none warm.
 **What the local GPU card shows**
 
 - The box's name and state (LOCALHOST / NANO · IDLE / INFERENCING / OFFLINE),
-  then the GPU name, backend (`CUDA`, `ROCM`, or `TEGRA`), and Ollama version.
+  then the GPU name, backend (`CUDA`, `ROCM`, or `TEGRA`), and the local
+  runtime's version (Ollama, or Strata when selected or auto-detected).
   If residency answered but hardware telemetry or ssh did not, this line turns
   red and says why, never a board full of zeros.
-- *Local tokens*: how many tokens burned on the Ollama box over the same
-  window, with a gauge for the **offload share**: local tokens as a fraction
-  of everything that burned (local + all cloud agents). Below it, prompt /
-  generated counts and the model that did most of the work. The header offload
-  share, the local GPU card's token summary, and the strip's local tooltip all
-  carry the same numbers.
+- *Local tokens*: how many tokens burned on the local runner (the Ollama box or
+  Strata) over the same window, with a gauge for the **offload share**: local
+  tokens as a fraction of everything that burned (local + all cloud agents).
+  Below it, prompt / generated counts and the model that did most of the work.
+  The header offload share, the local GPU card's token summary, and the strip's
+  local tooltip all carry the same numbers. Strata's counts come from its own
+  finished-request metrics rather than an `ollama-meter` journal.
 - Six telemetry tiles in two columns show GPU load
-  with the ollama processes' CPU share, power draw with the GPU rail underneath
+  with the runner processes' CPU share, power draw with the GPU rail underneath
   where available, temperature with a plain-language state, memory used of total
-  with the models' share and free headroom, GPU clock against its ceiling, and
-  warm-model count with sample age and poll interval.
+  with the models' share (when the runtime reports it) and free headroom, GPU
+  clock against its ceiling, and loaded-model count with sample age and poll
+  interval.
 - Load and power traces, one cell per sample: height is intensity, brightness
   is recency. The caption states the span the ring actually covers.
-- *Resident models*: everything Ollama currently holds in memory: parameter
-  count, quantisation, family, the VRAM each one actually occupies, context
-  length, and "evicts in" (or "pinned"), read from Ollama's own `expires_at`.
-  Long lists scroll in place inside a bounded density-aware box so they never
-  push the footer off screen. Subscription cards also keep the **BY MODEL**
-  list within the card.
-- *Model control*: pick any installed model and **Load & keep warm**
+- *Resident models*: for Ollama, everything it currently holds in memory:
+  parameter count, quantisation, family, the VRAM each one actually occupies,
+  context length, and "evicts in" (or "pinned"), read from Ollama's own
+  `expires_at`. For Strata, the single configured model, its context length,
+  and whether it is loaded or inferencing (in-flight request state comes from
+  Strata itself, not from desktop GPU load). Strata does not report per-model
+  VRAM or an eviction deadline, so those fields are omitted rather than
+  guessed. Long lists scroll in place inside a bounded density-aware box so
+  they never push the footer off screen. Subscription cards also keep the
+  **BY MODEL** list within the card.
+- *Model control*: for Ollama, pick any installed model and **Load & keep warm**
   (`keep_alive: -1`) or **Unload** (`keep_alive: 0`) without leaving the bar.
   A load first drops the box's page cache over ssh (see "On nano" below);
   embedding-only models are warmed through `/api/embed`, since generate
-  refuses them.
+  refuses them. For Strata, the drawer shows its single configured model with
+  **Load** and **Unload**; Strata has no pin operation, and Unload is disabled
+  while a request is in flight. Switching Strata models is done in Strata.
 
 Inside the panel `R` forces a refresh and `Esc` closes it. A figure the board
 does not expose reads as zero: its bar hides and its value shows as `--`; the
@@ -736,10 +745,12 @@ Set from the Omarchy plugin settings UI, or in `shell.json`.
 | `showGauges` | true | Weekly/monthly quota columns beside the cloud lanes |
 | `showLocal` | true | Allow the local intelligence lane. It still stays hidden until a compute GPU is detected (or when `ollamaUrl` points at the same box as `hexUrl`) |
 | `localCells` | 9 | Cells in the local lane (= length of the sample ring) |
-| `localRefreshMs` | 2500 | Poll interval for the Ollama box (1000-10000). Ignored when no GPU is detected |
-| `localThreshold` | 8 | Load above this counts as actively inferencing |
+| `localRefreshMs` | 2500 | Poll interval for the local GPU runner (1000-10000). Ignored when no GPU is detected |
+| `localThreshold` | 8 | Load above this counts as actively inferencing (Ollama; Strata uses authoritative in-flight request state when available) |
+| `localRuntime` | `auto` | Which local inference server to watch on this GPU: `auto`, `ollama`, or `strata` |
 | `ollamaUrl` | `http://127.0.0.1:11434` | Where Ollama answers. Set to `http://nano:11434` for a Jetson |
-| `localHost` | `localhost` | `localhost` for a GPU on this machine, or an ssh alias of another box |
+| `strataUrl` | `http://127.0.0.1:8080` | Where a local Strata server answers (loopback only). When Strata has an API key enabled, Burn Bar reads it automatically from Strata's local launch config (`~/.local/state/strata/launch/*.json` / `~/.config/strata/launch-presets/*.json`, bound to the running launch: live last-run PID, port-or-model match), or from `STRATA_API_KEY` / read-only `STRATA_TELEMETRY_KEY` in env or `~/.env`. When `STRATA_TELEMETRY_KEY` is set, status and token metering stay on read-only `/v1/telemetry` and do not discover or use the full API key; Load and Unload still need `STRATA_API_KEY`. Note that `/v1/telemetry` exposes only the last 12 finished requests — requests that finish beyond those between polls are not counted — vs 500 on `/metrics?requests=all`. When `hexUrl` equals `ollamaUrl`, `auto` still probes Strata on `strataUrl` and uses the local lane only if Strata answers there; pin `localRuntime` to `strata` to run the Strata lane unconditionally |
+| `localHost` | `localhost` | `localhost` for a GPU on this machine, or an ssh alias of another Ollama box |
 | `meterUnit` | `ollama-meter` | The unit on that box whose journal carries one line per request |
 | `hexUrl` | `""` | Shared Ollama box URL reached over HTTP (e.g. `http://hex:11434`). Empty disables network probes for the shared box |
 | `sources` | `""` | Other machines whose transcripts count toward the same strip: ssh aliases, space or comma separated, up to 8 (see Other machines). Empty reads only this machine |

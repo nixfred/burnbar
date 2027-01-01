@@ -103,21 +103,53 @@ own. Seven features can generate network traffic, and you should know all seven:
    credentials itself. If you do not want this traffic, do not install Burn Bar;
    there is no setting that disables it, because without it the plan limits it
    shows would be hours stale.
-2. **The Ollama box**, only when a compute GPU was detected and `ollamaUrl` does
-   not point at the same box as `hexUrl`. HTTP to
-   `ollamaUrl` (default `http://127.0.0.1:11434`) and, if `localHost` is
-   another machine, ssh to that host. Both go wherever your settings and
-   your ssh config point.
+2. **The local GPU box (Ollama or Strata)**, only when a compute GPU was detected
+   and (for Ollama) `ollamaUrl` does not point at the same box as `hexUrl`.
+   HTTP to `ollamaUrl` (default `http://127.0.0.1:11434`) or, on `localhost`,
+   `strataUrl` (default `http://127.0.0.1:8080`) and, if `localHost` is another
+   machine, ssh to that host (Ollama only). HTTP redirects are disabled and
+   embedded URL credentials are rejected.
    The calls are:
 
    | Script | Channel | Purpose |
    |---|---|---|
-   | `bin/burnbar-local-status` | `GET /api/ps`, `GET /api/version` | Which models are resident, their size and `expires_at`; the Ollama version |
-   | `bin/burnbar-local-status` | ssh, one `sh -c` snippet | GPU load and clock, temperature, power rails, fan, memory from sysfs and `/proc`; ollama CPU ticks 200 ms apart |
-   | `bin/burnbar-collect` | ssh `journalctl -u ollama-meter … --show-cursor -g 'meter ts='` | The meter's lines since the last cursor; on a cold read that finds nothing, `systemctl show -p LoadState` to tell a quiet meter from a missing one |
-   | `bin/burnbar-local-control list` | `GET /api/tags`, `GET /api/ps` | Installed and resident model lists, on panel open, refresh, and after each action |
-   | `bin/burnbar-local-control load` | ssh `sudo -n /usr/local/bin/ollama-prepare.sh`, then `POST /api/show`, then `POST /api/generate` or `POST /api/embed` | Drop the box's page cache; capabilities; warm the model you picked (`keep_alive: -1`); no prompt is sent |
-   | `bin/burnbar-local-control unload` | `POST /api/generate` | Evict the model you picked (`keep_alive: 0`) |
+   | `bin/burnbar-local-status` | Ollama: `GET /api/ps`, `GET /api/version` | Which models are resident, their size and `expires_at`; the Ollama version |
+   | `bin/burnbar-local-status` | Strata (localhost): `GET /health`, then `GET /v1/status` (or `GET /v1/telemetry`) | Confirm `service == "strata"`, read loaded model, context, engine version, and authoritative in-flight state |
+   | `bin/burnbar-local-status` | Local `/proc` + `nvidia-smi`/sysfs, or ssh `sh -s` snippet for remote Ollama | GPU load and clock, temperature, power rails, fan, memory; runner CPU ticks 200 ms apart |
+   | `bin/burnbar-collect` | Ollama: `journalctl -u ollama-meter … --show-cursor -g 'meter ts='` (local or ssh) | The meter's lines since the last cursor; on a cold read that finds nothing, `systemctl show -p LoadState` to tell a quiet meter from a missing one |
+   | `bin/burnbar-collect` | Strata (localhost): `GET /health`, then `GET /metrics?requests=all` (or `GET /v1/telemetry`) | Per-request finished token counts (`prompt_tokens`, `reused` cache hits, `output_tokens`), timestamp, and request ID only; never prompts or replies |
+   | `bin/burnbar-local-control list` | Ollama: `GET /api/tags`, `GET /api/ps`; Strata: `GET /health` | Installed/configured and loaded model state, on panel open, refresh, and after each action |
+   | `bin/burnbar-local-control load` | Ollama: `ollama-prepare.sh`, `POST /api/show`, `POST /api/generate`/`/api/embed`; Strata: `POST /load` (`{}`) | Load the model; no prompt is sent (`ollama-prepare.sh` is never run for Strata) |
+   | `bin/burnbar-local-control unload` | Ollama: `POST /api/generate` (`keep_alive: 0`); Strata: `POST /unload` (`{}`) | Evict/unload the model (Strata refuses with HTTP 409 while a request is in flight) |
+
+   When a local Strata server requires authentication, Burn Bar looks up the key
+   in order: environment (`STRATA_API_KEY` or read-only `STRATA_TELEMETRY_KEY`),
+   `~/.env`, and then Strata's own standard local launch state/presets
+   (`$XDG_STATE_HOME/strata/last-run-*.json` → `$XDG_STATE_HOME/strata/launch/*.json`
+   and `$XDG_CONFIG_HOME/strata/launch-presets/*.json`). Discovery is bound to
+   the running instance: last-run records are followed only while their PID is
+   alive, and scanned launch/preset files are used only when their port or
+   model matches the server answering on `strataUrl`. Every file is opened
+   read-only with `O_NOFOLLOW | O_NONBLOCK`, regular-file, owner-UID, and size
+   checks. That matching stops stale or wrong-preset keys being sent by
+   accident; it is not peer authentication. `GET /health` is an unauthenticated
+   service-shape check, so a local process answering on `strataUrl` while
+   Strata is down would be trusted with a discovered (or explicitly configured)
+   key. `strataUrl` is loopback-only, so this trust is confined to local
+   processes; if you run mutually untrusted local users on the same machine,
+   treat anyone who can bind that port as able to receive the key.
+   `strataUrl` must be loopback-only (`localhost` / `127.0.0.1` / `::1` / this
+   host's own name). Local HTTP requests ignore environment proxy variables
+   and never follow redirects. Keys are never stored in `shell.json`, passed on
+   `argv`, logged, or written to state files, and are sent in an
+   `Authorization: Bearer` header only after an unauthenticated `GET /health`
+   confirms `"service": "strata"`. When read-only `STRATA_TELEMETRY_KEY` is set
+   in the environment or `~/.env`, status and token metering use only that key
+   with `GET /v1/telemetry` and do not discover or use a full API key; its
+   `recent` slice is the last 12 finished requests Strata serves, so requests
+   that finish beyond those between polls are not counted (versus up to 500
+   on `GET /metrics?requests=all` with `STRATA_API_KEY`).
+   Load and Unload always require `STRATA_API_KEY`.
 
 3. **Kimi's API**, only when `KIMI_API_KEY` is set (in the environment or in
    `~/.env`). `bin/burnbar-collect` makes HTTPS `GET {KIMI_BASE_URL}/me`, by
@@ -252,12 +284,17 @@ Burn Bar's own scripts:
 - `burnbar-collect` on the refresh timer. It takes bounded arguments from the
   service: two integers (window length and bucket count) clamped to fixed
   ranges, the ssh host (128 characters, after `--`), the meter unit name (64
-  characters, shell-quoted into the remote command), and the optional `hexUrl`
+  characters, shell-quoted into the remote command), the local runtime mode
+  (`auto`, `ollama`, `strata`), the optional `strataUrl` (256 characters,
+  http/https only, localhost only), the optional `ollamaUrl` (256 characters,
+  http/https only, used by the collector's auto-detection), and the optional `hexUrl`
   (256 characters, http/https only). It reads local transcripts, usage records,
   OpenCode's local SQLite metadata (`opencode.db`), the Grok Bot store, and
-  `local-usage.jsonl`; runs `ssh` to the Ollama box for
-  `journalctl` (and `systemctl show` on a cold empty read) when local GPU
-  collection is enabled; makes HTTPS `GET` requests to Kimi's `/me` and
+  `local-usage.jsonl`; runs `journalctl` (locally or over `ssh` to a remote
+  Ollama box, plus `systemctl show` on a cold empty read) when metering Ollama,
+  or reads per-request token counts from local Strata (`GET /health` +
+  `GET /metrics?requests=all` or `GET /v1/telemetry`) when metering Strata;
+  makes HTTPS `GET` requests to Kimi's `/me` and
   `/usages` endpoints when `KIMI_API_KEY` is configured; makes HTTPS `GET`
   requests to `https://opencode.ai/inference/go/v1/usage` when an OpenCode Go
   API key is configured (`OPENCODE_GO_API_KEY` or `~/.local/share/opencode/auth.json`);
@@ -267,15 +304,16 @@ Burn Bar's own scripts:
   `sources` (up to 8 aliases, the same 128-character, no-leading-`-` rule),
   all in parallel with a shared 15-second timeout.
   A run that exceeds 75 seconds is killed by a watchdog.
-- `burnbar-local-status` on the local poll timer: two HTTP calls and one
-  `ssh` running a fixed `sh -c` snippet that only reads files. A run over 15
-  seconds is killed.
+- `burnbar-local-status` on the local poll timer: bounded HTTP calls to Ollama
+  and/or local Strata plus local GPU/CPU reads (or one `ssh` `sh -s` snippet
+  for a remote Ollama box) that only read files. A run over 15 seconds is killed.
 - `burnbar-local-control list` when the cockpit opens, on refresh, and after
-  each action; `load` or `unload` only when you press **Load & keep warm** or
-  **Unload**, with the model name you chose from the list it returned. A
-  load first runs `ssh <host> sudo -n /usr/local/bin/ollama-prepare.sh`; a
-  refusal is reported and the load goes ahead. A list over 15 seconds or an
-  action over 3 minutes is killed.
+  each action; `load` or `unload` only when you press **Load & keep warm** /
+  **Load** or **Unload**, with the model name from the server. For Ollama, a
+  load first runs `sudo -n /usr/local/bin/ollama-prepare.sh` (locally or over
+  ssh); a refusal is reported and the load goes ahead. Strata skips
+  `ollama-prepare.sh` and calls `POST /load` or `POST /unload` directly. A list
+  over 15 seconds or an action over 3 minutes is killed.
 
 ## Reporting
 

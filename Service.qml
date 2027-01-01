@@ -320,7 +320,14 @@ Item {
   property real localGpu: 0
   property int localModelCount: 0
   property string localModel: ""
+  property string localConfiguredModel: ""
   property string localBackend: "none"
+  property string localRuntimeName: ""
+  // Latched from the last parsed probe: a resolved Strata runtime. This is
+  // what lets sameBoxAsHex release an auto-detected Strata lane (see below);
+  // the resolved name alone could never be set while the lane was disabled.
+  property bool strataDetected: false
+  property var localCapabilities: ({})
   property string localError: ""
   property var localModels: []
   property var localModelDetails: []
@@ -356,6 +363,7 @@ Item {
   // and either can fail alone. Online with no hardware figures is a real
   // state, and this is its reason.
   property string localTelemetryError: ""
+  property string localAuthError: ""
   property string localHostName: ""
 
   function setting(name, fallback) {
@@ -390,10 +398,18 @@ Item {
   onBucketCountChanged: if (settingsSynced) collect()
 
   readonly property int localRefreshMs: boundedInt("localRefreshMs", 2500, 1000, 10000)
-  // Where Ollama answers, the ssh alias of the box it runs on, and the
-  // ollama-meter unit there whose journal carries one line per request.
+  // Which local inference runtime to watch: auto-detect Ollama/Strata, or pin one.
+  readonly property string localRuntimeSetting: {
+    var v = String(setting("localRuntime", "auto") || "auto").trim().toLowerCase()
+    return v === "ollama" || v === "strata" ? v : "auto"
+  }
+  onLocalRuntimeSettingChanged: { strataDetected = false; if (settingsSynced && localEnabled) { discoverGpu(); pollLocal(); collect() } }
+  // Where Ollama and Strata answer, the ssh alias of the box they run on, and
+  // the ollama-meter unit there whose journal carries one line per request.
   readonly property string ollamaUrl: String(setting("ollamaUrl", "http://127.0.0.1:11434") || "http://127.0.0.1:11434").slice(0, 256)
-  onOllamaUrlChanged: if (settingsSynced && localEnabled) discoverGpu()
+  onOllamaUrlChanged: { strataDetected = false; if (settingsSynced && localEnabled) discoverGpu() }
+  readonly property string strataUrl: String(setting("strataUrl", "http://127.0.0.1:8080") || "http://127.0.0.1:8080").slice(0, 256)
+  onStrataUrlChanged: { strataDetected = false; if (settingsSynced && localEnabled) { pollLocal(); collect() } }
   readonly property string localHost: String(setting("localHost", "localhost") || "localhost").slice(0, 128)
   onLocalHostChanged: if (settingsSynced && localEnabled) discoverGpu()
   readonly property string meterUnit: String(setting("meterUnit", "ollama-meter") || "ollama-meter").slice(0, 64)
@@ -407,7 +423,7 @@ Item {
   readonly property var sourceHosts: String(setting("sources", "") || "").split(/[\s,]+/)
     .filter(function (h) { return h !== "" && h.charAt(0) !== "-" && h.length <= 128 }).slice(0, 8)
   onSourceHostsChanged: if (settingsSynced) collect()
-  onHexUrlChanged: if (settingsSynced) collect()
+  onHexUrlChanged: { strataDetected = false; if (settingsSynced) collect() }
   // Normalize an HTTP(S) URL for identity comparison so pointing both ollamaUrl
   // and hexUrl at the same shared box merges them into the single HEX card
   // instead of tracking and polling the same box twice. hexUrl must carry an
@@ -472,8 +488,17 @@ Item {
   }
   readonly property bool sameBoxAsHex: {
     var h = normUrl(hexUrl, false)
-    return h !== "" && h === normUrl(ollamaUrl, true)
+    return localRuntimeSetting !== "strata" && !strataDetected
+      && h !== "" && h === normUrl(ollamaUrl, true)
   }
+  // While sameBoxAsHex suppresses the lane, an auto setting still owes
+  // Strata one question: is a Strata server answering on strataUrl? The
+  // probe then runs --runtime strata only (never touching the hex Ollama)
+  // until it resolves one way or the other; strataDetected latching true
+  // releases sameBoxAsHex and the normal lane takes over.
+  readonly property bool strataPreProbeNeeded:
+    settingsSynced && setting("showLocal", true) !== false
+    && sameBoxAsHex && localRuntimeSetting === "auto"
   readonly property bool localEnabled: setting("showLocal", true) !== false && !sameBoxAsHex
   onLocalEnabledChanged: {
     if (!localEnabled) {
@@ -622,12 +647,17 @@ Item {
     var hexArgs = root.hexUrl !== "" ? ["--hex-url", root.hexUrl] : []
     var sourceArgs = []
     for (var i = 0; i < root.sourceHosts.length; i++) sourceArgs.push("--source", root.sourceHosts[i])
+    var localRuntimeArg = (root.localRuntimeName === "ollama" || root.localRuntimeName === "strata")
+      ? root.localRuntimeName : root.localRuntimeSetting
     collector.command = (root.localEnabled && root.hasComputeGpu
       ? ["python3", root.collectorPath,
         "--window", String(root.windowMinutes),
         "--buckets", String(root.bucketCount),
         "--meter-host", root.localHost,
-        "--meter-unit", root.meterUnit]
+        "--meter-unit", root.meterUnit,
+        "--local-runtime", localRuntimeArg,
+        "--ollama-url", root.ollamaUrl,
+        "--strata-url", root.strataUrl]
       : ["python3", root.collectorPath,
         "--window", String(root.windowMinutes),
         "--buckets", String(root.bucketCount),
@@ -1166,8 +1196,9 @@ Item {
   // CPU ticks, so it must never be re-entered; the running guard is
   // load-bearing, not defensive. A GPU-less machine never starts it.
   function pollLocal() {
-    if (!root.localEnabled || !root.hasComputeGpu) return
     if (localProbe.running) return
+    if (!root.localEnabled && !root.strataPreProbeNeeded) return
+    if (!root.hasComputeGpu && root.localEnabled) return
     localProbe.launched = false
     localProbe.timedOut = false
     localProbe.exited = false
@@ -1357,7 +1388,10 @@ Item {
     root.localGpu = 0
     root.localModelCount = 0
     root.localModel = ""
+    root.localConfiguredModel = ""
     root.localBackend = "none"
+    root.localRuntimeName = ""
+    root.localCapabilities = ({})
     root.localModels = []
     root.localModelDetails = []
     root.localError = String(reason || "").slice(0, 240)
@@ -1374,13 +1408,14 @@ Item {
     root.localFanPct = 0
     root.localGpuRailW = 0
     root.localTelemetryError = ""
+    root.localAuthError = ""
     root.localHostName = ""
     root.localSampledAt = Date.now()
     root.pushLocalSample(0)
   }
 
   function applyLocal(raw) {
-    if (!root.localEnabled) return
+    if (!root.localEnabled && !root.strataPreProbeNeeded) return
     var data
     try {
       data = JSON.parse(String(raw || ""))
@@ -1390,15 +1425,29 @@ Item {
       return
     }
 
+    // Latch before anything else reads sameBoxAsHex: a Strata-only pre-probe
+    // result releases the lane, an Ollama/offline result keeps it suppressed.
+    // clearLocalTelemetry deliberately does not reset this -- only a parsed
+    // reading or a URL/runtime setting change may move it.
+    root.strataDetected = data.runtime === "strata" && data.online === true
+
+    var prevRuntime = root.localRuntimeName
+    var caps = data.capabilities && typeof data.capabilities === "object" && !Array.isArray(data.capabilities)
+      ? data.capabilities : ({})
     root.localOnline = data.online === true
     root.localLoad = Math.max(0, Math.min(100, num(data.load)))
     root.localCpu = Math.max(0, Math.min(100, num(data.cpu)))
     root.localGpu = Math.max(0, Math.min(100, num(data.gpu)))
     root.localModelCount = Math.max(0, Math.floor(num(data.modelCount)))
-    // No resident model, no inference, whatever else is using the GPU.
+    root.localRuntimeName = String(data.runtime || "").slice(0, 32)
+    root.localCapabilities = caps
+    // No resident model, no inference, whatever else is using the GPU. Strata
+    // never infers activity from device-wide GPU utilization.
+    var authActive = caps.authoritativeActive === true || root.localRuntimeName === "strata"
     root.localActive = root.localOnline && root.localModelCount > 0
-      && (data.active === true || root.localLoad >= root.localThreshold)
+      && (authActive ? data.active === true : (data.active === true || root.localLoad >= root.localThreshold))
     root.localModel = String(data.model || "").slice(0, 128)
+    root.localConfiguredModel = String(data.configuredModel || "").slice(0, 128)
     root.localBackend = String(data.backend || "none").slice(0, 32)
     root.localModels = Array.isArray(data.models) ? data.models : []
     root.localModelDetails = Array.isArray(data.modelDetails) ? data.modelDetails : []
@@ -1416,6 +1465,7 @@ Item {
     root.localFanPct = Math.max(0, num(data.fanPct))
     root.localGpuRailW = Math.max(0, num(data.gpuRailW))
     root.localTelemetryError = String(data.telemetryError || "").slice(0, 240)
+    root.localAuthError = String(data.authError || "").slice(0, 240)
     root.localHostName = String(data.host || "").slice(0, 128)
     if (data.hasGpu === false) {
       root.hasComputeGpu = false
@@ -1427,6 +1477,10 @@ Item {
     root.localReady = true
     root.localSampledAt = Date.now()
     root.pushLocalSample(root.localOnline ? root.localLoad : 0)
+    if (root.localRuntimeName !== prevRuntime
+        && (root.localRuntimeName === "strata" || root.localRuntimeName === "ollama")
+        && typeof root.collect === "function")
+      root.collect()
   }
 
   // Newest sample lands at index 0; the widget draws local time flowing
@@ -1460,8 +1514,11 @@ Item {
     property bool streamDone: false
     property string stdoutBuf: ""
     property bool settled: false
+    // While the lane is suppressed only to ask Strata whether it is there,
+    // the probe must not touch the hex Ollama at all.
     command: ["python3", root.localStatusPath, "--threshold", String(root.localThreshold),
-      "--url", root.ollamaUrl, "--host", root.localHost]
+      "--runtime", root.localEnabled ? root.localRuntimeSetting : "strata", "--url", root.ollamaUrl,
+      "--strata-url", root.strataUrl, "--host", root.localHost]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -1474,7 +1531,7 @@ Item {
       if (settled || !exited) return
       if (!timedOut && exitCode === 0 && !streamDone) return
       settled = true
-      if (!root.localEnabled) return
+      if (!root.localEnabled && !root.strataPreProbeNeeded) return
       if (timedOut) {
         root.clearLocalTelemetry("local probe timed out")
       } else if (exitCode !== 0) {
@@ -1488,7 +1545,7 @@ Item {
       if (running || launched) return
       localWatchdog.stop()
       localKillTimer.stop()
-      if (!root.localEnabled) return
+      if (!root.localEnabled && !root.strataPreProbeNeeded) return
       if (!settled) {
         settled = true
         root.clearLocalTelemetry("python3 not found")
@@ -1497,7 +1554,7 @@ Item {
     onExited: function(code) {
       localWatchdog.stop()
       localKillTimer.stop()
-      if (!root.localEnabled) { settled = true; return }
+      if (!root.localEnabled && !root.strataPreProbeNeeded) { settled = true; return }
       exited = true
       exitCode = code
       finishRun()
@@ -1517,7 +1574,7 @@ Item {
         localProbe.timedOut = true
         localProbe.signal(15)
         localKillTimer.restart()
-        if (!localProbe.settled && root.localEnabled) {
+        if (!localProbe.settled && (root.localEnabled || root.strataPreProbeNeeded)) {
           localProbe.settled = true
           root.clearLocalTelemetry("local probe timed out")
         }
@@ -1536,7 +1593,8 @@ Item {
 
   Timer {
     interval: root.localRefreshMs
-    running: root.settingsSynced && root.localEnabled && root.hasComputeGpu
+    running: root.settingsSynced
+      && ((root.localEnabled && root.hasComputeGpu) || root.strataPreProbeNeeded)
     repeat: true
     triggeredOnStart: true
     onTriggered: root.pollLocal()

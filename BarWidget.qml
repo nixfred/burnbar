@@ -613,13 +613,21 @@ BarWidget {
         + (svc.grokLimitsStatus !== "" ? "\n" + svc.grokLimitsStatus : "")
         + adviceLines("grok")
         + sessionTipLine("grok")
-    if (zone === zoneLocal)
+    if (zone === zoneLocal) {
+      var rtName = svc.localRuntimeName === "strata" ? "Strata"
+        : svc.localRuntimeName === "ollama" ? "Ollama" : "Local runner"
+      var strataModelLine = svc.localModel !== ""
+        ? svc.localModel
+        : (svc.localConfiguredModel !== "" ? svc.localConfiguredModel + " (unloaded)" : "no model loaded")
       return svc.localHost.toUpperCase() + "  ·  " + (!svc.localOnline
-          ? "Ollama offline" + (svc.localError !== "" ? "\n" + svc.localError : "")
+          ? rtName + " offline" + (svc.localError !== "" ? "\n" + svc.localError : "")
           : (svc.localActive ? "inferencing " : "idle ") + Math.round(svc.localLoad) + "%"
             + "  ·  " + String(svc.localBackend).toUpperCase()
-            + "\n" + (svc.localModel !== "" ? svc.localModel : "no model resident")
-            + "\n" + svc.localModelCount + " model(s) warm")
+            + (svc.localRuntimeName !== "" ? "  ·  " + rtName : "")
+            + "\n" + (svc.localRuntimeName === "strata" ? strataModelLine : (svc.localModel !== "" ? svc.localModel : "no model resident"))
+            + (svc.localRuntimeName === "strata"
+                ? "\n" + (svc.localModelCount > 0 ? "model loaded" : "model unloaded")
+                : "\n" + svc.localModelCount + " model(s) warm"))
         + (svc.localTokensAvailable
             ? "\n" + compact(svc.localTokensTotal) + " tokens / last " + span
               + "  ·  " + Math.round(svc.offloadShare * 100) + "% offloaded from frontier"
@@ -640,6 +648,7 @@ BarWidget {
                     + (hexThrash.anchorId !== "" ? " (" + hexThrash.anchorId + " warm longest; loading another evicts it)" : "")
                   : "")
             : "")
+    }
     return ""
   }
 

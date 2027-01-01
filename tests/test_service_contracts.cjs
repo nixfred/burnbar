@@ -266,7 +266,7 @@ test('SVC-3: settingsSynced gates startup timers and disables/cancels local prob
   assert.match(serviceSrc, /interval:\s*500[\s\S]{0,120}running:\s*!root\.settingsSynced[\s\S]{0,120}onTriggered:\s*root\.settingsSynced\s*=\s*true/);
   assert.match(serviceSrc, /interval:\s*root\.intervalSec \* 1000[\s\S]{0,80}running:\s*root\.settingsSynced/);
   assert.match(serviceSrc, /interval:\s*300000[\s\S]{0,80}running:\s*root\.settingsSynced && root\.localEnabled/);
-  assert.match(serviceSrc, /interval:\s*root\.localRefreshMs[\s\S]{0,80}running:\s*root\.settingsSynced && root\.localEnabled && root\.hasComputeGpu/);
+  assert.match(serviceSrc, /interval:\s*root\.localRefreshMs[\s\S]{0,120}running:\s*root\.settingsSynced\s*&&\s*\(\(root\.localEnabled && root\.hasComputeGpu\) \|\| root\.strataPreProbeNeeded\)/);
 
   // onLocalEnabledChanged stops watchdogs, kills running probes, runs collect() when synced,
   // and gates discoverGpu() on settingsSynced.
@@ -281,7 +281,7 @@ test('SVC-3: settingsSynced gates startup timers and disables/cancels local prob
   const gpuBlock = extractEnclosingBlock(serviceSrc, 'id: gpuDiscover');
   const probeBlock = extractEnclosingBlock(serviceSrc, 'id: localProbe');
   assert.match(gpuBlock, /onExited:[\s\S]{0,140}if\s*\(\s*!root\.localEnabled\s*\)/);
-  assert.match(probeBlock, /onExited:[\s\S]{0,140}if\s*\(\s*!root\.localEnabled\s*\)/);
+  assert.match(probeBlock, /onExited:[\s\S]{0,200}if\s*\(\s*!root\.localEnabled && !root\.strataPreProbeNeeded\s*\)/);
 
   const root = {
     localEnabled: false,
@@ -371,6 +371,20 @@ test('SVC-4: normUrl canonicalizes scheme, host, loopback, trailing dot/slash, d
   assert.equal(sameBox('http://hex:11434/a', 'http://hex:11434/b'), false);
   assert.equal(sameBox('http://[fd00::1]:11434', 'http://[fd00::2]:11434'), false);
   assert.equal(normUrl('http://[fd00::1]:11434/', false), 'http://[fd00::1]:11434');
+
+  // Pinning localRuntime to "strata" must not merge into HEX, and neither
+  // must an auto-detected Strata: sameBoxAsHex releases on the strataDetected
+  // latch, which a Strata-only pre-probe sets while the lane is suppressed
+  // (the resolved localRuntimeName alone could never be set from there).
+  assert.match(serviceSrc, /localRuntimeSetting !== "strata"\s*&&\s*!strataDetected\s*&&\s*h !== ""\s*&&\s*h === normUrl\(ollamaUrl,\s*true\)/);
+  assert.match(serviceSrc, /readonly property bool strataPreProbeNeeded:[\s\S]{0,240}sameBoxAsHex && localRuntimeSetting === "auto"/);
+  const pollLocalSrc = extractFunc(serviceSrc, 'pollLocal');
+  assert.match(pollLocalSrc, /if \(!root\.localEnabled && !root\.strataPreProbeNeeded\) return/);
+  assert.match(pollLocalSrc, /if \(!root\.hasComputeGpu && root\.localEnabled\) return/);
+  const probeBlock = extractEnclosingBlock(serviceSrc, 'id: localProbe');
+  assert.match(probeBlock, /"--runtime", root\.localEnabled \? root\.localRuntimeSetting : "strata"/);
+  assert.match(serviceSrc, /root\.strataDetected = data\.runtime === "strata" && data\.online === true/);
+  assert.match(serviceSrc, /\(\(root\.localEnabled && root\.hasComputeGpu\) \|\| root\.strataPreProbeNeeded\)/);
 });
 
 // ── SVC-5: single-clear probe lifecycle & applyLocal num() safety ──────────
@@ -620,6 +634,54 @@ test('SVC-5: applyLocal uses num() so non-numeric fields never poison localPeakP
     `localPeakPowerW was poisoned: ${root.localPeakPowerW}`);
   assert.ok(Number.isFinite(root.localPeakLoad) && root.localPeakLoad === 55,
     `localPeakLoad was poisoned: ${root.localPeakLoad}`);
+
+  // Strata authoritativeActive: false stays idle even if load >= localThreshold.
+  ctx.applyLocal(JSON.stringify({
+    online: true, active: false, load: 42, cpu: 2, gpu: 42, modelCount: 1,
+    model: 'demo-model', configuredModel: 'demo-model', runtime: 'strata',
+    capabilities: { catalog: false, eviction: false, modelVram: false, authoritativeActive: false },
+  }));
+  assert.equal(root.localActive, false);
+
+  ctx.applyLocal(JSON.stringify({
+    online: true, active: false, load: 42, cpu: 2, gpu: 42, modelCount: 1,
+    model: 'demo-model', configuredModel: 'demo-model', runtime: 'strata',
+    capabilities: { catalog: false, eviction: false, modelVram: false, authoritativeActive: true },
+  }));
+  assert.equal(root.localRuntimeName, 'strata');
+  assert.equal(root.localConfiguredModel, 'demo-model');
+  assert.equal(root.localActive, false);
+  // The latch that releases sameBoxAsHex for an auto-detected Strata.
+  assert.equal(root.strataDetected, true);
+
+  ctx.applyLocal(JSON.stringify({
+    online: true, active: true, load: 1, cpu: 1, gpu: 1, modelCount: 1,
+    model: 'demo-model', configuredModel: 'demo-model', runtime: 'strata',
+    capabilities: { catalog: false, eviction: false, modelVram: false, authoritativeActive: true },
+  }));
+  assert.equal(root.localActive, true);
+
+  // An Ollama (or offline) reading clears the latch again, so sameBoxAsHex
+  // can re-engage; only a parsed reading moves it.
+  ctx.applyLocal(JSON.stringify({
+    online: true, active: true, load: 1, cpu: 1, gpu: 1, modelCount: 1,
+    model: 'llama', runtime: 'ollama', capabilities: {},
+  }));
+  assert.equal(root.strataDetected, false);
+
+  // clearLocalTelemetry resets Strata fields too, but deliberately not the
+  // latch: a failed sample must not flap a detected Strata lane off.
+  ctx.applyLocal(JSON.stringify({
+    online: true, active: false, load: 1, cpu: 1, gpu: 1, modelCount: 1,
+    model: 'demo-model', configuredModel: 'demo-model', runtime: 'strata',
+    capabilities: { authoritativeActive: true },
+  }));
+  assert.equal(root.strataDetected, true);
+  ctx.clearLocalTelemetry('offline');
+  assert.equal(root.localRuntimeName, '');
+  assert.equal(root.localConfiguredModel, '');
+  assert.equal(JSON.stringify(root.localCapabilities), '{}');
+  assert.equal(root.strataDetected, true);
 });
 
 // ── SVC-6: collector.runStderr isolation & 3s SIGKILL escalation ───────────
@@ -779,9 +841,9 @@ test('SVC-7: agyQuotaPace uses agyWeekly >= 0 guard so weekly % never pairs with
 // ── SVC-11: immediate re-collection / rediscovery handlers ─────────────────
 test('SVC-11: changing runtime settings triggers immediate collect() or discoverGpu() once synced', () => {
   assert.match(serviceSrc, /^\s*onWindowMinutesChanged:\s*if\s*\(settingsSynced\)\s*collect\(\)/m);
-  assert.match(serviceSrc, /^\s*onHexUrlChanged:\s*if\s*\(settingsSynced\)\s*collect\(\)/m);
+  assert.match(serviceSrc, /^\s*onHexUrlChanged:\s*\{\s*strataDetected = false;\s*if\s*\(settingsSynced\)\s*collect\(\)\s*\}/m);
   assert.match(serviceSrc, /^\s*onMeterUnitChanged:\s*if\s*\(settingsSynced && localEnabled && hasComputeGpu\)\s*collect\(\)/m);
-  assert.match(serviceSrc, /^\s*onOllamaUrlChanged:\s*if\s*\(settingsSynced && localEnabled\)\s*discoverGpu\(\)/m);
+  assert.match(serviceSrc, /^\s*onOllamaUrlChanged:\s*\{\s*strataDetected = false;\s*if\s*\(settingsSynced && localEnabled\)\s*discoverGpu\(\)\s*\}/m);
   assert.match(serviceSrc, /^\s*onLocalHostChanged:\s*if\s*\(settingsSynced && localEnabled\)\s*discoverGpu\(\)/m);
 });
 

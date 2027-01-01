@@ -5,7 +5,7 @@
   "version": "3.4.0",
   "author": "nixfred",
   "license": "MIT",
-  "description": "Flight-deck thermal heat map and zero-scroll budget cockpit for the AIs this machine actually uses (Antigravity, Claude, Codex, Grok, Kimi, Zcode, OpenCode Go, local GPUs, and shared Ollama boxes), with live budget pacing, quota gauges, pace flames, and offload telemetry.",
+  "description": "Flight-deck thermal heat map and zero-scroll budget cockpit for the AIs this machine actually uses (Antigravity, Claude, Codex, Grok, Kimi, Zcode, OpenCode Go, local GPUs running Ollama or Strata, and shared Ollama boxes), with live budget pacing, quota gauges, pace flames, and offload telemetry.",
   "kinds": [
     "service",
     "bar-widget"
@@ -23,6 +23,7 @@
       "claude",
       "codex",
       "ollama",
+      "strata",
       "nano",
       "jetson",
       "llm",
@@ -61,7 +62,9 @@
       "localCells": 9,
       "localRefreshMs": 2500,
       "localThreshold": 8,
+      "localRuntime": "auto",
       "ollamaUrl": "http://127.0.0.1:11434",
+      "strataUrl": "http://127.0.0.1:8080",
       "localHost": "localhost",
       "meterUnit": "ollama-meter",
       "hexUrl": "",
@@ -211,7 +214,7 @@
         "key": "showLocal",
         "type": "boolean",
         "label": "Show the local GPU lane",
-        "description": "Allow the local intelligence lane. It still stays hidden until a discrete GPU (NVIDIA, AMD, or Jetson) is detected on this machine or the configured Ollama box. Intel integrated graphics does not count.",
+        "description": "Allow the local intelligence lane. It still stays hidden until a discrete GPU (NVIDIA, AMD, or Jetson) is detected on this machine or the configured local host. Intel integrated graphics does not count.",
         "defaultValue": true
       },
       {
@@ -226,7 +229,7 @@
         "key": "localRefreshMs",
         "type": "integer",
         "label": "Local poll interval (ms)",
-        "description": "Each poll is one HTTP call, plus ssh when the Ollama box is another machine. Ignored when no GPU is detected.",
+        "description": "Each poll probes the selected local runtime, or both when auto-detecting, plus ssh when the local GPU box is another Ollama machine. Ignored when no GPU is detected.",
         "min": 1000,
         "max": 10000,
         "defaultValue": 2500
@@ -241,6 +244,14 @@
         "defaultValue": 8
       },
       {
+        "key": "localRuntime",
+        "type": "enum",
+        "label": "Local runtime",
+        "options": ["auto", "ollama", "strata"],
+        "defaultValue": "auto",
+        "description": "Which local inference server to watch on this GPU: auto-detect Ollama or Strata, or pin one explicitly."
+      },
+      {
         "key": "ollamaUrl",
         "type": "string",
         "label": "Ollama URL",
@@ -248,10 +259,17 @@
         "defaultValue": "http://127.0.0.1:11434"
       },
       {
+        "key": "strataUrl",
+        "type": "string",
+        "label": "Strata URL",
+        "description": "Where a local Strata server answers (default http://127.0.0.1:8080). With an API key, Burn Bar reads it from Strata's local launch config, or you can set STRATA_API_KEY (also needed for Load and Unload) or read-only STRATA_TELEMETRY_KEY (keeps status and metering on /v1/telemetry) in the environment or ~/.env. Unused when no GPU is detected.",
+        "defaultValue": "http://127.0.0.1:8080"
+      },
+      {
         "key": "localHost",
         "type": "string",
-        "label": "Ollama box (ssh host)",
-        "description": "localhost for a GPU on this machine, or an ssh alias of another box (nano, a Jetson). Hardware telemetry and the token journal go over ssh only when the host is not this machine. Unused when no GPU is detected.",
+        "label": "Local GPU box (ssh host)",
+        "description": "localhost for a GPU on this machine, or an ssh alias of another Ollama box (nano, a Jetson). Hardware telemetry and the Ollama token journal go over ssh only when the host is not this machine. Unused when no GPU is detected.",
         "defaultValue": "localhost"
       },
       {

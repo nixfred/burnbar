@@ -394,16 +394,20 @@ test("PNL-9: HEX card fixes (plugin settings text, no duplicate footer, warmMode
 
 test("PNL-11: local model control watchdogs preserve timeout message, release busy with SIGKILL fallback, clear stale errors, refresh on showLocal, and pass --", () => {
   assert.match(qml, /onShowLocalChanged:\s*if \(showLocal && opened\) refreshLocalModels\(\)/);
-  assert.match(qml, /actionProc\.command = \["python3", svc\.localControlPath, "--url", svc\.ollamaUrl, "--host", svc\.localHost, "--", action, selectedModel\]/);
+  assert.match(qml, /actionProc\.command = \["python3", svc\.localControlPath, "--runtime", rt,\s*"--url", svc\.ollamaUrl, "--strata-url", svc\.strataUrl, "--host", svc\.localHost, "--", action, target\]/);
 
   const listProc = extractBlock(qml, "id: listProc");
   assert.match(listProc, /property bool timedOut:\s*false/);
+  assert.match(listProc, /property bool exited:\s*false/);
+  assert.match(listProc, /property bool streamDone:\s*false/);
   const listWd = extractBlock(qml, "id: listWatchdog");
   assert.match(listWd, /listProc\.timedOut = true/);
 
   const actionProc = extractBlock(qml, "id: actionProc");
   assert.match(actionProc, /property bool timedOut:\s*false/);
-  assert.match(actionProc, /if \(!actionProc\.timedOut\) panel\.localNote = "Ollama action failed"/);
+  assert.match(actionProc, /property bool exited:\s*false/);
+  assert.match(actionProc, /property bool streamDone:\s*false/);
+  assert.match(actionProc, /panel\.localNote = panel\.localRuntimeLabel \+ " action failed"/);
   const actionWd = extractBlock(qml, "id: actionWatchdog");
   assert.match(actionWd, /actionProc\.timedOut = true/);
   assert.match(actionWd, /panel\.localBusy = false/);
@@ -411,6 +415,11 @@ test("PNL-11: local model control watchdogs preserve timeout message, release bu
   const actionKill = extractBlock(qml, "id: actionKillTimer");
   assert.match(actionKill, /interval:\s*3000/);
   assert.match(actionKill, /actionProc\.signal\(9\)/);
+
+  // Strata capability guards: no "pinned" lie without eviction TTL and no "models 0.0 GB" lie without modelVram.
+  assert.match(qml, /if \(!panel\.localHasEviction\)\s*return panel\.localActive \? "inferencing" : "loaded"/);
+  assert.match(qml, /panel\.localHasModelVram \? "models " \+ panel\.gb\(panel\.svc\.localVramModelsMb\) \+ " GB · " : ""/);
+  assert.match(qml, /id: modelPicker[\s\S]*?visible: panel\.localHasCatalog/);
 
   // Execute parseLocalModels in node:vm to verify stale list-error clearing & timedOut preservation.
   const ctx = {

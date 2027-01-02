@@ -164,31 +164,38 @@ def str_arg(flag, fallback, limit=64):
 USAGE = """burnbar-collect: bucket Claude, Codex, Grok, Kimi, Zcode and Antigravity token burn into a rolling window.
 
 usage: burnbar-collect [--window MIN] [--buckets N] [--no-local] [--independent]
-                       [--meter-host HOST] [--meter-unit UNIT] [--hex-url URL]
-                       [--source HOST]... [--print]
+                       [--meter-host HOST] [--meter-unit UNIT]
+                       [--local-runtime MODE] [--strata-url URL] [--ollama-url URL]
+                       [--hex-url URL] [--source HOST]... [--print]
        burnbar-collect --emit [--window MIN] [--buckets N]
 
-  --window MIN       minutes the strip reaches back (30..1440, default 300)
-  --buckets N        cells per cloud agent (6..240, default 12)
-  --no-local         skip the local lane and its ssh/HTTP probes entirely
-  --meter-host HOST  ssh alias of the Ollama box, or localhost (default localhost)
-  --meter-unit UNIT  systemd unit whose journal carries one line per request
-                     (default ollama-meter)
-  --independent      isolate providers and enable configured private sync
-  --source HOST      also count the transcripts on HOST, an ssh alias (repeatable,
-                     up to 8). Same accounts used from several machines then
-                     burn into one strip. See "Other machines" in the README.
-  --emit             the other end of --source: scan this machine's transcripts
-                     and print only their token counts as JSON on stdout. Reads
-                     no limits, probes nothing, writes no history.json.
-  --print            also print the payload to stdout after writing it
-  -h, --help         show this and exit without collecting
+  --window MIN          minutes the strip reaches back (30..1440, default 300)
+  --buckets N           cells per cloud agent (6..240, default 12)
+  --no-local            skip the local lane and its ssh/HTTP probes entirely
+  --meter-host HOST     ssh alias of the local box, or localhost (default localhost)
+  --meter-unit UNIT     systemd unit whose journal carries one line per request
+                        (default ollama-meter)
+  --local-runtime MODE  local runtime to meter: ollama, strata, or auto (default ollama)
+  --strata-url URL      local Strata server URL for native per-request metering
+                        (default http://127.0.0.1:8080)
+  --ollama-url URL      Ollama server URL probed by --local-runtime auto
+                        (default OLLAMA_HOST or http://127.0.0.1:11434)
+  --independent         isolate providers and enable configured private sync
+  --source HOST         also count the transcripts on HOST, an ssh alias (repeatable,
+                        up to 8). Same accounts used from several machines then
+                        burn into one strip. See "Other machines" in the README.
+  --emit                the other end of --source: scan this machine's transcripts
+                        and print only their token counts as JSON on stdout. Reads
+                        no limits, probes nothing, writes no history.json.
+  --print               also print the payload to stdout after writing it
+  -h, --help            show this and exit without collecting
 
 Writes history.json under $XDG_STATE_HOME/omarchy/burnbar. Out-of-range numbers
 clamp to the bounds above; an unrecognised flag is ignored rather than fatal,
 because a collector that exits leaves the widget with an empty strip.
 
-environment: BURNBAR_LOCAL_HOST, BURNBAR_METER_UNIT, BURNBAR_NO_LOCAL=1,
+environment: BURNBAR_LOCAL_HOST, BURNBAR_METER_UNIT, BURNBAR_LOCAL_RUNTIME,
+             BURNBAR_STRATA_URL, BURNBAR_NO_LOCAL=1,
              BURNBAR_LOCAL_LEDGER, BURNBAR_HEX_URL, BURNBAR_SOURCES, GROK_HOME, AGY_DIR,
              BURNBAR_NOW_MS (tests pin the clock)
 """
@@ -205,6 +212,20 @@ BUCKETS = int_arg("--buckets", 12, 6, 240)
 BUCKET_MS = round(WINDOW_MIN * 60_000 / BUCKETS)
 METER_HOST = str_arg("--meter-host", os.environ.get("BURNBAR_LOCAL_HOST") or "localhost", 128)
 METER_UNIT = str_arg("--meter-unit", os.environ.get("BURNBAR_METER_UNIT") or "ollama-meter")
+_RAW_LOCAL_RUNTIME = str_arg("--local-runtime", os.environ.get("BURNBAR_LOCAL_RUNTIME") or "ollama", 16).lower()
+LOCAL_RUNTIME = _RAW_LOCAL_RUNTIME if _RAW_LOCAL_RUNTIME in ("auto", "ollama", "strata") else "ollama"
+STRATA_URL = str_arg(
+    "--strata-url",
+    os.environ.get("BURNBAR_STRATA_URL") or os.environ.get("STRATA_URL") or "http://127.0.0.1:8080",
+    256,
+)
+# The Ollama URL the widget is configured with, so auto-detection here agrees
+# with burnbar-local-status instead of probing a hard-coded default port.
+OLLAMA_URL = str_arg(
+    "--ollama-url",
+    os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434",
+    256,
+)
 # A shared Ollama box this machine only calls over HTTP (hex). Its tokens arrive
 # through the local-usage ledger; this URL is only used to ask what it has
 # resident right now. Empty = never touch the network for it.
@@ -2125,6 +2146,543 @@ def valid_journal_entry(hit):
     return hit
 
 
+STRATA_HTTP_TIMEOUT = 3.0
+STRATA_RESPONSE_MAX = 1024 * 1024
+_STRATA_NON_HTTP_SCHEMES = frozenset({
+    "file", "ftp", "ftps", "gopher", "data", "javascript",
+    "mailto", "ssh", "unix", "ws", "wss",
+})
+
+
+class _StrataNoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if fp is not None:
+            try:
+                fp.close()
+            except OSError:
+                pass
+        err = urllib.error.HTTPError(req.full_url, code, "HTTP redirects are not allowed", headers, None)
+        err.close()
+        raise err
+
+
+_STRATA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _StrataNoRedirectHandler)
+
+
+def _normalize_http_url(raw, label="URL", require_loopback=False):
+    text = str(raw or "")
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        raise ValueError("%s must not contain control characters" % label)
+    url = text.strip()
+    if not url or any(ord(c) <= 32 or ord(c) == 127 or c.isspace() for c in url):
+        raise ValueError("%s must not contain whitespace or control characters" % label)
+    parsed = urllib.parse.urlsplit(url)
+    if "://" not in url:
+        if parsed.scheme:
+            scheme_low = parsed.scheme.lower()
+            port_part = parsed.path.split("/", 1)[0]
+            if scheme_low in ("http", "https") or scheme_low in _STRATA_NON_HTTP_SCHEMES or not (port_part.isascii() and port_part.isdigit()):
+                raise ValueError("%s must use http or https with a host" % label)
+        url = "http://" + url
+        parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        raise ValueError("%s must use http or https with a host" % label)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("%s must not contain embedded credentials" % label)
+    try:
+        parsed.port
+    except ValueError as err:
+        raise ValueError("%s has an invalid port" % label) from err
+    if parsed.query or parsed.fragment:
+        raise ValueError("%s must not carry a query or fragment" % label)
+    if require_loopback:
+        host = (parsed.hostname or "").strip("[]").lower()
+        if not is_local_host(host):
+            raise ValueError("%s must be localhost (loopback only for now)" % label)
+    return url.rstrip("/")
+
+
+def _normalize_strata_url(raw):
+    return _normalize_http_url(raw, label="Strata URL", require_loopback=True)
+
+
+def _strata_reject_nonfinite(value):
+    raise ValueError("non-finite JSON number: %s" % value)
+
+
+def _strata_parse_float(value):
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        _strata_reject_nonfinite(value)
+    return parsed
+
+
+def _extract_strata_key(raw):
+    if raw is None:
+        return ""
+    if isinstance(raw, list):
+        for item in raw[:32]:
+            if isinstance(item, str) and item.strip().lower() != "none":
+                cleaned = _clean_secret(item)
+                if cleaned:
+                    return cleaned
+        return ""
+    if isinstance(raw, str):
+        if raw.strip().lower() == "none":
+            return ""
+        for part in raw.split(",")[:32]:
+            cleaned = _clean_secret(part)
+            if cleaned and cleaned.lower() != "none":
+                return cleaned
+    return ""
+
+
+def _strata_safe_slug(name):
+    text = str(name or "").strip()
+    if not text or len(text) > 160 or "/" in text or "\\" in text or "\x00" in text or text in (".", "..") or ".." in text:
+        return ""
+    return text
+
+
+def _read_strata_cfg(path):
+    text, _ = _read_regular_file(path, OPENCODE_KEY_FILE_MAX)
+    if not text:
+        return None
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _strata_config_secret(base_url, model_name="", want_telemetry=False):
+    """Read key from Strata's standard local launch state/config (loopback only)."""
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").strip("[]").lower()
+    if not is_local_host(host):
+        return ""
+    port = int(parsed.port) if parsed.port is not None else (443 if parsed.scheme.lower() == "https" else 80)
+    want_model = str(model_name or "").strip()
+    st_root = STATE / "strata"
+    cfg_root = Path(os.environ.get("XDG_CONFIG_HOME") or (HOME / ".config")) / "strata"
+    launch_dir = st_root / "launch"
+    preset_dir = cfg_root / "launch-presets"
+
+    def key_from_cfg(cfg):
+        if want_telemetry:
+            return _extract_strata_key(cfg.get("telemetry_read_key"))
+        k = _extract_strata_key(cfg.get("api_key"))
+        if k:
+            return k
+        ak = cfg.get("api_keys")
+        if isinstance(ak, dict):
+            for candidate in list(ak.keys())[:32]:
+                cleaned = _clean_secret(candidate)
+                if cleaned and cleaned.lower() != "none":
+                    return cleaned
+        return ""
+
+    def cfg_score(cfg):
+        score = 0
+        c_port = cfg.get("port")
+        if isinstance(c_port, int) and not isinstance(c_port, bool) and c_port == port:
+            score += 2
+        c_model = str(cfg.get("model_name") or cfg.get("model") or "").strip()
+        if want_model and c_model and c_model == want_model:
+            score += 4
+        return score
+
+    run_records = []
+    if st_root.is_dir():
+        try:
+            for p in sorted(st_root.glob("last-run-*.json"))[:64]:
+                rec = _read_strata_cfg(p)
+                if not rec:
+                    continue
+                prof = str(rec.get("profile") or "")
+                slug = _strata_safe_slug(prof[7:] if prof.startswith("launch-") else prof)
+                if not slug:
+                    continue
+                pid = rec.get("pid")
+                alive = False
+                if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                    try:
+                        os.kill(pid, 0)
+                        alive = True
+                    except OSError:
+                        alive = False
+                if not alive:
+                    continue
+                started = rec.get("started")
+                ts = float(started) if isinstance(started, (int, float)) and not isinstance(started, bool) and math.isfinite(started) else 0.0
+                run_records.append((ts, slug))
+        except OSError:
+            pass
+    run_records.sort(reverse=True)
+    for _ts, slug in run_records:
+        for cand in (launch_dir / (slug + ".json"), preset_dir / (slug + ".json")):
+            cfg = _read_strata_cfg(cand)
+            if not cfg:
+                continue
+            k = key_from_cfg(cfg)
+            if k:
+                c_port = cfg.get("port")
+                has_port = isinstance(c_port, int) and not isinstance(c_port, bool)
+                if not has_port or c_port == port:
+                    return k
+
+    def _safe_mtime(path):
+        try:
+            return path.lstat().st_mtime
+        except OSError:
+            return 0.0
+
+    # Scan fallback: only port- or model-matching files may supply a key
+    # (and an explicit conflicting port is never matched).
+    candidates = []
+    for base_dir, skip_suffixes in ((launch_dir, (".choices.json", ".tune.json")), (preset_dir, ())):
+        if not base_dir.is_dir():
+            continue
+        try:
+            paths = sorted(base_dir.glob("*.json"), key=_safe_mtime, reverse=True)[:64]
+        except OSError:
+            continue
+        for p in paths:
+            if any(p.name.endswith(s) for s in skip_suffixes):
+                continue
+            cfg = _read_strata_cfg(p)
+            if not cfg:
+                continue
+            c_port = cfg.get("port")
+            has_port = isinstance(c_port, int) and not isinstance(c_port, bool)
+            if has_port and c_port != port:
+                continue
+            port_match = has_port and c_port == port
+            c_model = str(cfg.get("model_name") or cfg.get("model") or "").strip()
+            model_match = bool(want_model and c_model and c_model == want_model)
+            if not (port_match or model_match):
+                continue
+            k = key_from_cfg(cfg)
+            if not k:
+                continue
+            candidates.append((cfg_score(cfg), k))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    if candidates:
+        return candidates[0][1]
+    return ""
+
+
+def _strata_secret(var_name, base_url="", model_name="", allow_config=True):
+    """Read a Strata key from env, else ~/.env, else Strata's local launch config.
+    allow_config=False limits the lookup to an explicit environment or ~/.env value."""
+    key = _clean_secret(os.environ.get(var_name) or "")
+    if key:
+        return key
+    env_text, _ = _read_regular_file(HOME / ".env", OPENCODE_KEY_FILE_MAX)
+    if env_text:
+        prefix = var_name + "="
+        for line in env_text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("export "):
+                stripped = stripped[7:].strip()
+            if stripped.startswith(prefix):
+                val = stripped[len(prefix):].strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                    val = val[1:-1]
+                key = _clean_secret(val)
+                if key:
+                    return key
+    if allow_config and base_url and var_name in ("STRATA_API_KEY", "STRATA_TELEMETRY_KEY"):
+        return _strata_config_secret(base_url, model_name=model_name, want_telemetry=(var_name == "STRATA_TELEMETRY_KEY"))
+    return ""
+
+
+def _strata_get_json(base_url, path, api_key="", timeout=STRATA_HTTP_TIMEOUT):
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+    req = urllib.request.Request(base_url + path, headers=headers, method="GET")
+    with _STRATA_OPENER.open(req, timeout=timeout) as resp:
+        raw = resp.read(STRATA_RESPONSE_MAX + 1)
+    if len(raw) > STRATA_RESPONSE_MAX:
+        raise ValueError("Strata response exceeds 1 MiB")
+    payload = json.loads(raw.decode("utf-8"), parse_constant=_strata_reject_nonfinite,
+                         parse_float=_strata_parse_float)
+    if not isinstance(payload, dict):
+        raise ValueError("Strata response must be a JSON object")
+    return payload
+
+
+def valid_strata_entry(hit):
+    if not isinstance(hit, dict) or hit.get("strata") is not True:
+        return None
+    points = hit.get("points")
+    if not isinstance(points, list) or not all(valid_point(p) for p in points):
+        return None
+    return hit
+
+
+def parse_strata_records(records, instance_id, model_name):
+    """Turn Strata finished-request records (/metrics?requests=all or /v1/telemetry)
+    into Burn Bar points with exact prefix-cache split and dedupe IDs."""
+    if not isinstance(records, list):
+        return []
+    inst = str(instance_id if instance_id is not None else "0").strip()[:24]
+    model = str(model_name or "strata").strip()[:64] or "strata"
+    points = []
+    for rec in records[:2000]:
+        if not isinstance(rec, dict):
+            continue
+        rid = str(rec.get("id") or "").strip()
+        raw_time = rec.get("time")
+        if not rid or isinstance(raw_time, bool) or not isinstance(raw_time, (int, float)) or not math.isfinite(raw_time) or raw_time <= 0:
+            continue
+        ts_ms = int(float(raw_time) * 1000)
+        prompt = count(rec.get("prompt_tokens"))
+        out = count(rec.get("output_tokens"))
+        reused_raw = rec.get("reused")
+        reused = 0 if reused_raw is None else count(reused_raw)
+        if prompt is None or out is None or reused is None:
+            continue
+        cached = min(prompt, reused)
+        fresh_in = prompt - cached
+        if fresh_in + out + cached <= 0:
+            continue
+        tokens = fresh_in + out
+        dedupe_id = ("%s:%s" % (inst, rid))[:64]
+        points.append([ts_ms, tokens, dedupe_id, model, [fresh_in, 0, out, cached]])
+    return points
+
+
+def _norm_boot_time(val):
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
+        return None
+    return int(val)
+
+
+def _merge_strata_points(kept, fresh, alias_prefix="", canonical_prefix=""):
+    by_id = {}
+    ordered = []
+    for pt in list(kept or []):
+        if not valid_point(pt):
+            continue
+        dedupe_id = pt[2] if len(pt) > 2 and isinstance(pt[2], str) and pt[2] else ""
+        if dedupe_id and alias_prefix and canonical_prefix and dedupe_id.startswith(alias_prefix):
+            dedupe_id = (canonical_prefix + dedupe_id[len(alias_prefix):])[:64]
+            pt = list(pt)
+            pt[2] = dedupe_id
+        if dedupe_id:
+            if dedupe_id in by_id:
+                continue
+            by_id[dedupe_id] = True
+        ordered.append(pt)
+    for pt in list(fresh or []):
+        if not valid_point(pt):
+            continue
+        dedupe_id = pt[2] if len(pt) > 2 and isinstance(pt[2], str) and pt[2] else ""
+        if dedupe_id:
+            if dedupe_id in by_id:
+                continue
+            by_id[dedupe_id] = True
+        ordered.append(pt)
+    return prune(ordered)
+
+
+def _strata_cache_entry(points, prev_hit=None, instance_id="", boot_time=None, source=""):
+    entry = dict(prev_hit) if isinstance(prev_hit, dict) else {}
+    entry["strata"] = True
+    entry["points"] = points
+    if instance_id:
+        entry["instanceId"] = instance_id
+    if boot_time is not None:
+        entry["bootTime"] = boot_time
+    if source:
+        entry["source"] = source
+    return entry
+
+
+def scan_strata():
+    """Read finished request token counts directly from a local Strata server.
+    Returns (handled: bool, available: bool, reason: str, points: list, cache_key: str, cache_entry: dict | None)."""
+    if not is_local_host(METER_HOST):
+        return True, False, "Strata metering is only supported on localhost for now", [], "", None
+    try:
+        base_url = _normalize_strata_url(STRATA_URL)
+    except ValueError as err:
+        return True, False, str(err)[:160], [], "", None
+
+    cache_key = "strata:" + base_url
+    hit = valid_strata_entry(cache.get(cache_key))
+    kept = list(hit["points"]) if hit else []
+
+    try:
+        health = _strata_get_json(base_url, "/health", api_key="", timeout=STRATA_HTTP_TIMEOUT)
+        if str(health.get("service") or "").strip().lower() != "strata":
+            raise ValueError("endpoint is not a Strata server")
+    except Exception as err:
+        pruned = prune(kept)
+        host_label = urllib.parse.urlsplit(base_url).netloc or base_url
+        reason = ("Strata unreachable at %s (%s)" % (host_label, err))[:160]
+        return True, False, reason, pruned, cache_key, (_strata_cache_entry(pruned, prev_hit=hit) if hit else None)
+
+    needs_key = health.get("api_key") is True
+    fallback_model = str(health.get("model") or "strata").strip()[:64] or "strata"
+    # A configured read-only key stays read-only: never discover a full API
+    # key behind it. Only the zero-config path falls back to launch configs.
+    telem_key = _strata_secret("STRATA_TELEMETRY_KEY", base_url=base_url,
+                               model_name=fallback_model, allow_config=False) if needs_key else ""
+    api_key = ""
+    if needs_key and not telem_key:
+        api_key = _strata_secret("STRATA_API_KEY", base_url=base_url, model_name=fallback_model)
+        if not api_key:
+            telem_key = _strata_secret("STRATA_TELEMETRY_KEY", base_url=base_url, model_name=fallback_model)
+
+    records = None
+    instance_id = None
+    boot_time = None
+    source = ""
+    model_name = fallback_model
+    auth_failed = False
+    last_err = ""
+
+    if not needs_key or api_key:
+        try:
+            data = _strata_get_json(base_url, "/metrics?requests=all", api_key=api_key, timeout=STRATA_HTTP_TIMEOUT)
+            records = data.get("requests")
+            totals = data.get("totals") if isinstance(data.get("totals"), dict) else {}
+            engine = data.get("engine") if isinstance(data.get("engine"), dict) else {}
+            boot_time = _norm_boot_time(totals.get("since"))
+            raw_inst = data.get("instance_id")
+            if raw_inst is not None and str(raw_inst).strip():
+                instance_id = str(raw_inst).strip()[:24]
+            elif boot_time is not None:
+                instance_id = str(boot_time)
+            if isinstance(engine.get("model"), str) and engine["model"].strip():
+                model_name = engine["model"].strip()[:64]
+            if records is not None:
+                source = "metrics"
+        except urllib.error.HTTPError as err:
+            try:
+                if err.code in (401, 403):
+                    auth_failed = True
+                else:
+                    last_err = "Strata /metrics HTTP %d" % err.code
+            finally:
+                err.close()
+        except Exception as err:
+            last_err = str(err)[:160]
+
+    # Mirror burnbar-local-status: fall back to telemetry whenever /metrics
+    # gave no records, keyless servers included. A rejected API key retries
+    # with a telemetry key (zero-config discovery when none is explicit).
+    if records is None and (telem_key or api_key or not needs_key):
+        tel_key = telem_key
+        if not tel_key and auth_failed:
+            tel_key = _strata_secret("STRATA_TELEMETRY_KEY", base_url=base_url, model_name=fallback_model)
+        if not tel_key:
+            tel_key = api_key
+        try:
+            tel = _strata_get_json(base_url, "/v1/telemetry", api_key=tel_key, timeout=STRATA_HTTP_TIMEOUT)
+            records = tel.get("recent")
+            inst_obj = tel.get("instance") if isinstance(tel.get("instance"), dict) else {}
+            model_obj = tel.get("model") if isinstance(tel.get("model"), dict) else {}
+            boot_time = _norm_boot_time(inst_obj.get("boot_time"))
+            # When falling back from /metrics to /v1/telemetry on the same live
+            # boot, reuse the cached instanceId so overlapping requests dedupe.
+            prev_inst = str(hit.get("instanceId") or "").strip()[:24] if hit else ""
+            if prev_inst and boot_time is not None and hit.get("bootTime") == boot_time:
+                instance_id = prev_inst
+            else:
+                instance_id = str(boot_time) if boot_time is not None else "0"
+            if isinstance(model_obj.get("id"), str) and model_obj["id"].strip():
+                model_name = model_obj["id"].strip()[:64]
+            if records is not None:
+                source = "telemetry"
+            auth_failed = False
+            last_err = ""
+        except urllib.error.HTTPError as err:
+            try:
+                if err.code in (401, 403):
+                    auth_failed = True
+                else:
+                    last_err = "Strata /v1/telemetry HTTP %d" % err.code
+            finally:
+                err.close()
+        except Exception as err:
+            last_err = str(err)[:160]
+
+    if records is None:
+        pruned = prune(kept)
+        if auth_failed or (needs_key and not api_key and not telem_key):
+            reason = "Strata auth required: set STRATA_API_KEY or STRATA_TELEMETRY_KEY in env or ~/.env"
+        else:
+            reason = last_err or "Strata metrics unavailable"
+        return True, False, reason[:160], pruned, cache_key, (_strata_cache_entry(pruned, prev_hit=hit) if hit else None)
+
+    inst_str = str(instance_id if instance_id is not None else "0").strip()[:24]
+    alias_prefix = ""
+    canonical_prefix = ""
+    # Symmetric upgrade path: if the previous poll came from /v1/telemetry for
+    # the same boot, rewrite its bootTime-prefixed IDs to match /metrics'
+    # instance_id so overlapping requests are never double-counted.
+    if source == "metrics" and hit and hit.get("source") == "telemetry" and boot_time is not None and hit.get("bootTime") == boot_time:
+        prev_inst = str(hit.get("instanceId") or "").strip()[:24]
+        if prev_inst and prev_inst != inst_str:
+            alias_prefix = prev_inst + ":"
+            canonical_prefix = inst_str + ":"
+
+    fresh = parse_strata_records(records, inst_str, model_name)
+    merged = _merge_strata_points(kept, fresh, alias_prefix=alias_prefix, canonical_prefix=canonical_prefix)
+    return True, True, "", merged, cache_key, _strata_cache_entry(
+        merged, instance_id=inst_str, boot_time=boot_time, source=source
+    )
+
+
+def _auto_detect_local_runtime():
+    """Consistent auto tie-breaker for standalone CLI --local-runtime auto on localhost."""
+    if not is_local_host(METER_HOST):
+        return "ollama", ""
+    base_url = ""
+    s_ok, s_loaded = False, False
+    try:
+        base_url = _normalize_strata_url(STRATA_URL)
+        health = _strata_get_json(base_url, "/health", api_key="", timeout=1.5)
+        if str(health.get("service") or "").strip().lower() == "strata":
+            s_ok = True
+            s_loaded = health.get("loaded") is True
+    except Exception:
+        pass
+    o_ok, o_loaded = False, False
+    try:
+        ollama_base = _normalize_http_url(OLLAMA_URL or "http://127.0.0.1:11434",
+                                          label="Ollama URL", require_loopback=False)
+        o_data = _strata_get_json(ollama_base, "/api/ps", api_key="", timeout=1.5)
+        o_models = o_data.get("models")
+        if isinstance(o_models, list):
+            o_ok = True
+            o_loaded = len(o_models) > 0
+    except Exception:
+        pass
+    if not s_ok:
+        # Across a temporary Strata outage (with Ollama not answering either),
+        # stay on Strata if we have cached Strata points so they survive.
+        if not o_ok and base_url:
+            hit = valid_strata_entry(cache.get("strata:" + base_url))
+            if hit and prune(hit["points"]):
+                return "strata", ""
+        return "ollama", ""
+    if not o_ok:
+        return "strata", ""
+    if s_loaded and not o_loaded:
+        return "strata", ""
+    if o_loaded and s_loaded:
+        return "ambiguous", "Both Ollama and Strata have loaded models — set localRuntime to 'ollama' or 'strata' in settings"
+    return "ollama", ""
+
+
 local = Agent("local")
 # Calls to a shared Ollama box over HTTP (hex). Every such point is ALSO added
 # to `local`, which is what makes it count toward the offload share; this agent
@@ -2166,8 +2724,83 @@ def ledger_extract(line, _state):
     return [ts, prompt + output, "", name, [prompt, 0, output, 0], ms or 0]
 
 
+def _preserve_journal_cache(replay_local=False):
+    jhit = valid_journal_entry(cache.get(JOURNAL_KEY))
+    if jhit:
+        next_cache[JOURNAL_KEY] = jhit
+        if replay_local:
+            for pt in prune(jhit["points"]):
+                try:
+                    local.add(pt)
+                except Exception:
+                    continue
+
+
+def _preserve_strata_caches(skip_key="", replay_local=False):
+    for k, v in cache.items():
+        if k == skip_key or not isinstance(k, str) or not k.startswith("strata:"):
+            continue
+        shit = valid_strata_entry(v)
+        if not shit:
+            continue
+        pruned = prune(shit["points"])
+        if not pruned:
+            continue
+        next_cache[k] = _strata_cache_entry(pruned, prev_hit=shit)
+        if replay_local:
+            for pt in pruned:
+                try:
+                    local.add(pt)
+                except Exception:
+                    continue
+
+
 def scan_local():
     global local_available, local_reason
+    if not NO_LOCAL:
+        chosen_runtime = LOCAL_RUNTIME
+        ambiguous_reason = ""
+        if chosen_runtime == "auto":
+            chosen_runtime, ambiguous_reason = _auto_detect_local_runtime()
+        if chosen_runtime == "ambiguous":
+            local_available = False
+            local_reason = ambiguous_reason
+            _preserve_journal_cache(replay_local=True)
+            _preserve_strata_caches(replay_local=is_local_host(METER_HOST))
+            for pt in scan(LOCAL_LEDGER, ledger_extract):
+                try:
+                    local.add(pt)
+                    if pt[3] == "hex" or pt[3].startswith("hex:"):
+                        if hex_box.add(pt) and len(pt) > 5 and pt[5] > 0 and pt[4][2] > 0:
+                            hex_speed[0] += pt[4][2]
+                            hex_speed[1] += pt[5]
+                except Exception:
+                    continue
+            return
+        if chosen_runtime == "strata":
+            _, s_avail, s_reason, s_points, s_key, s_entry = scan_strata()
+            local_available = s_avail
+            local_reason = s_reason
+            for pt in s_points:
+                try:
+                    local.add(pt)
+                except Exception:
+                    continue
+            for pt in scan(LOCAL_LEDGER, ledger_extract):
+                try:
+                    local.add(pt)
+                    if pt[3] == "hex" or pt[3].startswith("hex:"):
+                        if hex_box.add(pt) and len(pt) > 5 and pt[5] > 0 and pt[4][2] > 0:
+                            hex_speed[0] += pt[4][2]
+                            hex_speed[1] += pt[5]
+                except Exception:
+                    continue
+            _preserve_journal_cache()
+            _preserve_strata_caches(skip_key=s_key, replay_local=False)
+            if s_key and s_entry is not None:
+                next_cache[s_key] = s_entry
+            return
+
     jhit = valid_journal_entry(cache.get(JOURNAL_KEY))
     # Which journal the kept points came from. Two sources with different line
     # shapes share this cache, so a cursor from one is meaningless to the other.
@@ -2259,6 +2892,7 @@ def scan_local():
         except Exception:
             continue
     if not NO_LOCAL:
+        _preserve_strata_caches(replay_local=is_local_host(METER_HOST))
         if not err:
             since_floor = (max(0, min(scan_floor, now_ms - PRUNE_MS)) if not cursor
                            else max(cached_since, now_ms - PRUNE_MS))
@@ -2267,6 +2901,12 @@ def scan_local():
                                        "source": local_source, "state": state, "points": local_points}
         elif jhit:
             next_cache[JOURNAL_KEY] = jhit
+    else:
+        # --no-local intentionally clears the systemd journal cache (COL-12; the
+        # journal is persistent on disk and re-readable when re-enabled), while
+        # preserving volatile in-memory Strata caches across startup/pre-probe
+        # --no-local polls without replaying them into this poll's totals.
+        _preserve_strata_caches(replay_local=False)
 
 
 # ── limits, straight off the records omarchy-agent-usage-update maintains ────

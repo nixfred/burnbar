@@ -62,34 +62,34 @@ def bounded_text(value, limit: int) -> str:
     return text[:limit]
 
 
-def normalize_url(url: str) -> str:
+def normalize_url(url: str, label: str = "Local runtime") -> str:
     raw = str(url or "")
     if any(ord(c) < 32 or ord(c) == 127 for c in raw):
-        raise ValueError("Ollama URL must not contain control characters")
+        raise ValueError("%s URL must not contain control characters" % label)
     url = raw.strip()
     if not url or any(ord(c) <= 32 or ord(c) == 127 or c.isspace() for c in url):
-        raise ValueError("Ollama URL must not contain whitespace or control characters")
+        raise ValueError("%s URL must not contain whitespace or control characters" % label)
     parsed = urllib.parse.urlsplit(url)
     if "://" not in url:
         if parsed.scheme:
             scheme_low = parsed.scheme.lower()
             port_part = parsed.path.split("/", 1)[0]
             if scheme_low in ("http", "https") or scheme_low in NON_HTTP_SCHEMES or not (port_part.isascii() and port_part.isdigit()):
-                raise ValueError("Ollama URL must use http or https with a host")
+                raise ValueError("%s URL must use http or https with a host" % label)
         url = "http://" + url
         parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
-        raise ValueError("Ollama URL must use http or https with a host")
+        raise ValueError("%s URL must use http or https with a host" % label)
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("URL must not contain embedded credentials")
     try:
         parsed.port
     except ValueError as error:
-        raise ValueError("Ollama URL has an invalid port") from error
+        raise ValueError("%s URL has an invalid port" % label) from error
     # Endpoint paths are appended to this string; a query or fragment would
     # swallow them ("?key=a/api/ps" is a query, "#x/api/ps" is never sent).
     if parsed.query or parsed.fragment:
-        raise ValueError("Ollama URL must not carry a query or fragment")
+        raise ValueError("%s URL must not carry a query or fragment" % label)
     return url.rstrip("/")
 
 
@@ -100,7 +100,9 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
                 fp.close()
             except OSError:
                 pass
-        raise urllib.error.HTTPError(req.full_url, code, "HTTP redirects are not allowed", headers, None)
+        err = urllib.error.HTTPError(req.full_url, code, "HTTP redirects are not allowed", headers, None)
+        err.close()
+        raise err
 
 
 _NO_REDIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler)
@@ -270,16 +272,24 @@ def strata_config_api_key(url: str, model_name_hint: str = "", state_dir=None, c
             k = key_from_cfg(cfg)
             if k:
                 c_port = cfg.get("port")
-                if not isinstance(c_port, int) or c_port == port:
+                has_port = isinstance(c_port, int) and not isinstance(c_port, bool)
+                if not has_port or c_port == port:
                     return k
 
-    # Scan fallback: only port- or model-matching files may supply a key.
+    def _safe_mtime(path: Path) -> float:
+        try:
+            return path.lstat().st_mtime
+        except OSError:
+            return 0.0
+
+    # Scan fallback: only port- or model-matching files may supply a key
+    # (and an explicit conflicting port is never matched).
     candidates = []
     for base_dir, skip_suffixes in ((launch_dir, (".choices.json", ".tune.json")), (preset_dir, ())):
         if not base_dir.is_dir():
             continue
         try:
-            paths = sorted(base_dir.glob("*.json"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)[:64]
+            paths = sorted(base_dir.glob("*.json"), key=_safe_mtime, reverse=True)[:64]
         except OSError:
             continue
         for p in paths:
@@ -289,7 +299,10 @@ def strata_config_api_key(url: str, model_name_hint: str = "", state_dir=None, c
             if not cfg:
                 continue
             c_port = cfg.get("port")
-            port_match = isinstance(c_port, int) and not isinstance(c_port, bool) and c_port == port
+            has_port = isinstance(c_port, int) and not isinstance(c_port, bool)
+            if has_port and c_port != port:
+                continue
+            port_match = has_port and c_port == port
             c_model = str(cfg.get("model_name") or cfg.get("model") or "").strip()
             model_match = bool(want_model and c_model and c_model == want_model)
             if not (port_match or model_match):
@@ -304,26 +317,38 @@ def strata_config_api_key(url: str, model_name_hint: str = "", state_dir=None, c
     return ""
 
 
-def strata_api_key(env_path=None, url: str = "", model_name_hint: str = "") -> str:
-    """Read STRATA_API_KEY from env, else ~/.env, else Strata's local launch config.
-    Never logged or on argv."""
-    key = _clean_secret(os.environ.get("STRATA_API_KEY") or "")
+def _explicit_strata_secret(var_name: str, env_path=None) -> str:
+    """Read an explicitly configured Strata key from env or ~/.env only (no launch config scan)."""
+    key = _clean_secret(os.environ.get(var_name) or "")
     if key:
         return key
     dotenv = Path(env_path) if env_path else (Path.home() / ".env")
     text = _read_regular_file(dotenv, KEY_FILE_MAX_BYTES)
     if text:
+        prefix = var_name + "="
         for raw_line in text.splitlines():
             line = raw_line.strip()
             if line.startswith("export "):
                 line = line[7:].strip()
-            if line.startswith("STRATA_API_KEY="):
-                val = line.split("=", 1)[1].strip()
+            if line.startswith(prefix):
+                val = line[len(prefix):].strip()
                 if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
                     val = val[1:-1]
                 cleaned = _clean_secret(val)
                 if cleaned:
                     return cleaned
+    return ""
+
+
+def strata_api_key(env_path=None, url: str = "", model_name_hint: str = "") -> str:
+    """Read STRATA_API_KEY from env, else ~/.env, else Strata's local launch config.
+    When read-only STRATA_TELEMETRY_KEY is explicitly configured without STRATA_API_KEY,
+    never discover a full API key behind it. Never logged or on argv."""
+    key = _explicit_strata_secret("STRATA_API_KEY", env_path=env_path)
+    if key:
+        return key
+    if _explicit_strata_secret("STRATA_TELEMETRY_KEY", env_path=env_path):
+        return ""
     if url:
         return strata_config_api_key(url, model_name_hint=model_name_hint)
     return ""
@@ -357,7 +382,7 @@ def bounded_models(payload: dict) -> list[dict]:
 
 def request(base: str, path: str, payload=None, timeout: float = 120):
     data = None if payload is None else json.dumps(payload).encode()
-    req = urllib.request.Request(normalize_url(base) + path, data=data,
+    req = urllib.request.Request(normalize_url(base, "Ollama") + path, data=data,
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as response:
         raw = response.read(MAX_HTTP_RESPONSE_BYTES + 1)
@@ -463,7 +488,7 @@ def _parse_json_bytes(raw: bytes) -> dict:
 def strata_request(base: str, path: str, payload=None, api_key: str = "", timeout: float = 120.0) -> tuple[int, dict]:
     """Talk to a local Strata server with redirects disabled and bounded reads.
     Returns (http_status, json_object) for both 2xx and JSON error responses."""
-    normalized = normalize_url(base)
+    normalized = normalize_url(base, "Strata")
     if not _url_is_loopback(normalized):
         raise ValueError("Strata URL must be localhost (loopback only for now)")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
@@ -481,19 +506,23 @@ def strata_request(base: str, path: str, payload=None, api_key: str = "", timeou
     except urllib.error.HTTPError as err:
         raw = b""
         try:
-            raw = err.read(MAX_HTTP_RESPONSE_BYTES + 1)
-        except OSError:
-            pass
-        body = {}
-        if raw and len(raw) <= MAX_HTTP_RESPONSE_BYTES:
-            try:
-                parsed = json.loads(raw.decode("utf-8", "replace"), parse_constant=reject_nonfinite,
-                                    parse_float=parse_finite_float)
-                if isinstance(parsed, dict):
-                    body = parsed
-            except ValueError:
-                pass
-        return int(err.code), body
+            if not getattr(err, "closed", False):
+                try:
+                    raw = err.read(MAX_HTTP_RESPONSE_BYTES + 1)
+                except (OSError, ValueError):
+                    pass
+            body = {}
+            if raw and len(raw) <= MAX_HTTP_RESPONSE_BYTES:
+                try:
+                    parsed = json.loads(raw.decode("utf-8", "replace"), parse_constant=reject_nonfinite,
+                                        parse_float=parse_finite_float)
+                    if isinstance(parsed, dict):
+                        body = parsed
+                except ValueError:
+                    pass
+            return int(err.code), body
+        finally:
+            err.close()
 
 
 def strata_health(base: str) -> dict:
@@ -526,7 +555,6 @@ def handle_strata(action: str, model_arg, strata_url: str, host: str) -> int:
         ctx = 0
     ctx = min(max(int(ctx), 0), 10**9)
     needs_key = health.get("api_key") is True
-    api_key = strata_api_key(url=strata_url, model_name_hint=configured) if needs_key else ""
 
     if action == "list":
         models = []
@@ -547,6 +575,7 @@ def handle_strata(action: str, model_arg, strata_url: str, host: str) -> int:
         raise ValueError("Strata reported no configured model")
     if configured and target != configured:
         raise ValueError("Strata serves %s; switch models in Strata" % configured)
+    api_key = strata_api_key(url=strata_url, model_name_hint=configured) if needs_key else ""
     if needs_key and not api_key:
         raise ValueError("Strata requires STRATA_API_KEY in env or ~/.env to %s" % action)
 
@@ -582,13 +611,17 @@ def _resolve_control_runtime(mode: str, ollama_url: str, strata_url: str, host: 
     def probe_ollama():
         try:
             return True, len(bounded_models(request(ollama_url, "/api/ps", timeout=2.0))) > 0
-        except Exception:
+        except Exception as err:
+            if isinstance(err, urllib.error.HTTPError):
+                err.close()
             return False, False
 
     def probe_strata():
         try:
             return True, strata_health(strata_url).get("loaded") is True
-        except Exception:
+        except Exception as err:
+            if isinstance(err, urllib.error.HTTPError):
+                err.close()
             return False, False
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:

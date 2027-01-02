@@ -487,6 +487,7 @@ Panel {
       }
       panel.localOptions = options
       if (panel.localNote === "Could not read installed models"
+          || panel.localNote === "Could not read Strata model"
           || panel.localNote === "Model list timed out"
           || panel.localNote === "python3 not found")
         panel.localNote = ""
@@ -496,7 +497,8 @@ Panel {
       for (var k = 0; k < options.length; k++) if (options[k].value === panel.selectedModel) stillThere = true
       if (!stillThere) panel.selectedModel = options.length > 0 ? options[0].value : ""
     } catch (e) {
-      if (!listProc.timedOut) panel.localNote = "Could not read installed models"
+      if (!listProc.timedOut) panel.localNote = panel.localIsStrata
+        ? "Could not read Strata model" : "Could not read installed models"
     }
   }
 
@@ -3623,7 +3625,7 @@ Panel {
                 accent: panel.widget.localHot
               }
               StatTile {
-                caption: "WARM MODELS"
+                caption: panel.localHasCatalog ? "WARM MODELS" : "LOADED MODEL"
                 value: panel.svc ? panel.svc.localModelCount : 0
                 unit: panel.svc && panel.svc.localModelCount === 1 ? "model" : "models"
                 sub: panel.svc && panel.svc.localSampledAt > 0

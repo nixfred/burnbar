@@ -2161,42 +2161,49 @@ class _StrataNoRedirectHandler(urllib.request.HTTPRedirectHandler):
                 fp.close()
             except OSError:
                 pass
-        raise urllib.error.HTTPError(req.full_url, code, "HTTP redirects are not allowed", headers, None)
+        err = urllib.error.HTTPError(req.full_url, code, "HTTP redirects are not allowed", headers, None)
+        err.close()
+        raise err
 
 
 _STRATA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _StrataNoRedirectHandler)
 
 
-def _normalize_strata_url(raw):
+def _normalize_http_url(raw, label="URL", require_loopback=False):
     text = str(raw or "")
     if any(ord(c) < 32 or ord(c) == 127 for c in text):
-        raise ValueError("Strata URL must not contain control characters")
+        raise ValueError("%s must not contain control characters" % label)
     url = text.strip()
     if not url or any(ord(c) <= 32 or ord(c) == 127 or c.isspace() for c in url):
-        raise ValueError("Strata URL must not contain whitespace or control characters")
+        raise ValueError("%s must not contain whitespace or control characters" % label)
     parsed = urllib.parse.urlsplit(url)
     if "://" not in url:
         if parsed.scheme:
             scheme_low = parsed.scheme.lower()
             port_part = parsed.path.split("/", 1)[0]
             if scheme_low in ("http", "https") or scheme_low in _STRATA_NON_HTTP_SCHEMES or not (port_part.isascii() and port_part.isdigit()):
-                raise ValueError("Strata URL must use http or https with a host")
+                raise ValueError("%s must use http or https with a host" % label)
         url = "http://" + url
         parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
-        raise ValueError("Strata URL must use http or https with a host")
+        raise ValueError("%s must use http or https with a host" % label)
     if parsed.username is not None or parsed.password is not None:
-        raise ValueError("Strata URL must not contain embedded credentials")
+        raise ValueError("%s must not contain embedded credentials" % label)
     try:
         parsed.port
     except ValueError as err:
-        raise ValueError("Strata URL has an invalid port") from err
+        raise ValueError("%s has an invalid port" % label) from err
     if parsed.query or parsed.fragment:
-        raise ValueError("Strata URL must not carry a query or fragment")
-    host = (parsed.hostname or "").strip("[]").lower()
-    if not is_local_host(host):
-        raise ValueError("Strata URL must be localhost (loopback only for now)")
+        raise ValueError("%s must not carry a query or fragment" % label)
+    if require_loopback:
+        host = (parsed.hostname or "").strip("[]").lower()
+        if not is_local_host(host):
+            raise ValueError("%s must be localhost (loopback only for now)" % label)
     return url.rstrip("/")
+
+
+def _normalize_strata_url(raw):
+    return _normalize_http_url(raw, label="Strata URL", require_loopback=True)
 
 
 def _strata_reject_nonfinite(value):
@@ -2323,16 +2330,24 @@ def _strata_config_secret(base_url, model_name="", want_telemetry=False):
             k = key_from_cfg(cfg)
             if k:
                 c_port = cfg.get("port")
-                if not isinstance(c_port, int) or c_port == port:
+                has_port = isinstance(c_port, int) and not isinstance(c_port, bool)
+                if not has_port or c_port == port:
                     return k
 
-    # Scan fallback: only port- or model-matching files may supply a key.
+    def _safe_mtime(path):
+        try:
+            return path.lstat().st_mtime
+        except OSError:
+            return 0.0
+
+    # Scan fallback: only port- or model-matching files may supply a key
+    # (and an explicit conflicting port is never matched).
     candidates = []
     for base_dir, skip_suffixes in ((launch_dir, (".choices.json", ".tune.json")), (preset_dir, ())):
         if not base_dir.is_dir():
             continue
         try:
-            paths = sorted(base_dir.glob("*.json"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)[:64]
+            paths = sorted(base_dir.glob("*.json"), key=_safe_mtime, reverse=True)[:64]
         except OSError:
             continue
         for p in paths:
@@ -2342,7 +2357,10 @@ def _strata_config_secret(base_url, model_name="", want_telemetry=False):
             if not cfg:
                 continue
             c_port = cfg.get("port")
-            port_match = isinstance(c_port, int) and not isinstance(c_port, bool) and c_port == port
+            has_port = isinstance(c_port, int) and not isinstance(c_port, bool)
+            if has_port and c_port != port:
+                continue
+            port_match = has_port and c_port == port
             c_model = str(cfg.get("model_name") or cfg.get("model") or "").strip()
             model_match = bool(want_model and c_model and c_model == want_model)
             if not (port_match or model_match):
@@ -2439,10 +2457,29 @@ def parse_strata_records(records, instance_id, model_name):
     return points
 
 
-def _merge_strata_points(kept, fresh):
+def _norm_boot_time(val):
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
+        return None
+    return int(val)
+
+
+def _merge_strata_points(kept, fresh, alias_prefix="", canonical_prefix=""):
     by_id = {}
     ordered = []
-    for pt in list(kept or []) + list(fresh or []):
+    for pt in list(kept or []):
+        if not valid_point(pt):
+            continue
+        dedupe_id = pt[2] if len(pt) > 2 and isinstance(pt[2], str) and pt[2] else ""
+        if dedupe_id and alias_prefix and canonical_prefix and dedupe_id.startswith(alias_prefix):
+            dedupe_id = (canonical_prefix + dedupe_id[len(alias_prefix):])[:64]
+            pt = list(pt)
+            pt[2] = dedupe_id
+        if dedupe_id:
+            if dedupe_id in by_id:
+                continue
+            by_id[dedupe_id] = True
+        ordered.append(pt)
+    for pt in list(fresh or []):
         if not valid_point(pt):
             continue
         dedupe_id = pt[2] if len(pt) > 2 and isinstance(pt[2], str) and pt[2] else ""
@@ -2452,6 +2489,19 @@ def _merge_strata_points(kept, fresh):
             by_id[dedupe_id] = True
         ordered.append(pt)
     return prune(ordered)
+
+
+def _strata_cache_entry(points, prev_hit=None, instance_id="", boot_time=None, source=""):
+    entry = dict(prev_hit) if isinstance(prev_hit, dict) else {}
+    entry["strata"] = True
+    entry["points"] = points
+    if instance_id:
+        entry["instanceId"] = instance_id
+    if boot_time is not None:
+        entry["bootTime"] = boot_time
+    if source:
+        entry["source"] = source
+    return entry
 
 
 def scan_strata():
@@ -2476,7 +2526,7 @@ def scan_strata():
         pruned = prune(kept)
         host_label = urllib.parse.urlsplit(base_url).netloc or base_url
         reason = ("Strata unreachable at %s (%s)" % (host_label, err))[:160]
-        return True, False, reason, pruned, cache_key, ({"strata": True, "points": pruned} if hit else None)
+        return True, False, reason, pruned, cache_key, (_strata_cache_entry(pruned, prev_hit=hit) if hit else None)
 
     needs_key = health.get("api_key") is True
     fallback_model = str(health.get("model") or "strata").strip()[:64] or "strata"
@@ -2492,6 +2542,8 @@ def scan_strata():
 
     records = None
     instance_id = None
+    boot_time = None
+    source = ""
     model_name = fallback_model
     auth_failed = False
     last_err = ""
@@ -2502,16 +2554,24 @@ def scan_strata():
             records = data.get("requests")
             totals = data.get("totals") if isinstance(data.get("totals"), dict) else {}
             engine = data.get("engine") if isinstance(data.get("engine"), dict) else {}
-            instance_id = data.get("instance_id")
-            if instance_id is None:
-                instance_id = totals.get("since")
+            boot_time = _norm_boot_time(totals.get("since"))
+            raw_inst = data.get("instance_id")
+            if raw_inst is not None and str(raw_inst).strip():
+                instance_id = str(raw_inst).strip()[:24]
+            elif boot_time is not None:
+                instance_id = str(boot_time)
             if isinstance(engine.get("model"), str) and engine["model"].strip():
                 model_name = engine["model"].strip()[:64]
+            if records is not None:
+                source = "metrics"
         except urllib.error.HTTPError as err:
-            if err.code in (401, 403):
-                auth_failed = True
-            else:
-                last_err = "Strata /metrics HTTP %d" % err.code
+            try:
+                if err.code in (401, 403):
+                    auth_failed = True
+                else:
+                    last_err = "Strata /metrics HTTP %d" % err.code
+            finally:
+                err.close()
         except Exception as err:
             last_err = str(err)[:160]
 
@@ -2529,16 +2589,28 @@ def scan_strata():
             records = tel.get("recent")
             inst_obj = tel.get("instance") if isinstance(tel.get("instance"), dict) else {}
             model_obj = tel.get("model") if isinstance(tel.get("model"), dict) else {}
-            instance_id = inst_obj.get("boot_time")
+            boot_time = _norm_boot_time(inst_obj.get("boot_time"))
+            # When falling back from /metrics to /v1/telemetry on the same live
+            # boot, reuse the cached instanceId so overlapping requests dedupe.
+            prev_inst = str(hit.get("instanceId") or "").strip()[:24] if hit else ""
+            if prev_inst and boot_time is not None and hit.get("bootTime") == boot_time:
+                instance_id = prev_inst
+            else:
+                instance_id = str(boot_time) if boot_time is not None else "0"
             if isinstance(model_obj.get("id"), str) and model_obj["id"].strip():
                 model_name = model_obj["id"].strip()[:64]
+            if records is not None:
+                source = "telemetry"
             auth_failed = False
             last_err = ""
         except urllib.error.HTTPError as err:
-            if err.code in (401, 403):
-                auth_failed = True
-            else:
-                last_err = "Strata /v1/telemetry HTTP %d" % err.code
+            try:
+                if err.code in (401, 403):
+                    auth_failed = True
+                else:
+                    last_err = "Strata /v1/telemetry HTTP %d" % err.code
+            finally:
+                err.close()
         except Exception as err:
             last_err = str(err)[:160]
 
@@ -2548,17 +2620,32 @@ def scan_strata():
             reason = "Strata auth required: set STRATA_API_KEY or STRATA_TELEMETRY_KEY in env or ~/.env"
         else:
             reason = last_err or "Strata metrics unavailable"
-        return True, False, reason[:160], pruned, cache_key, ({"strata": True, "points": pruned} if hit else None)
+        return True, False, reason[:160], pruned, cache_key, (_strata_cache_entry(pruned, prev_hit=hit) if hit else None)
 
-    fresh = parse_strata_records(records, instance_id, model_name)
-    merged = _merge_strata_points(kept, fresh)
-    return True, True, "", merged, cache_key, {"strata": True, "points": merged}
+    inst_str = str(instance_id if instance_id is not None else "0").strip()[:24]
+    alias_prefix = ""
+    canonical_prefix = ""
+    # Symmetric upgrade path: if the previous poll came from /v1/telemetry for
+    # the same boot, rewrite its bootTime-prefixed IDs to match /metrics'
+    # instance_id so overlapping requests are never double-counted.
+    if source == "metrics" and hit and hit.get("source") == "telemetry" and boot_time is not None and hit.get("bootTime") == boot_time:
+        prev_inst = str(hit.get("instanceId") or "").strip()[:24]
+        if prev_inst and prev_inst != inst_str:
+            alias_prefix = prev_inst + ":"
+            canonical_prefix = inst_str + ":"
+
+    fresh = parse_strata_records(records, inst_str, model_name)
+    merged = _merge_strata_points(kept, fresh, alias_prefix=alias_prefix, canonical_prefix=canonical_prefix)
+    return True, True, "", merged, cache_key, _strata_cache_entry(
+        merged, instance_id=inst_str, boot_time=boot_time, source=source
+    )
 
 
 def _auto_detect_local_runtime():
     """Consistent auto tie-breaker for standalone CLI --local-runtime auto on localhost."""
     if not is_local_host(METER_HOST):
         return "ollama", ""
+    base_url = ""
     s_ok, s_loaded = False, False
     try:
         base_url = _normalize_strata_url(STRATA_URL)
@@ -2568,13 +2655,10 @@ def _auto_detect_local_runtime():
             s_loaded = health.get("loaded") is True
     except Exception:
         pass
-    if not s_ok:
-        return "ollama", ""
     o_ok, o_loaded = False, False
-    ollama_base = (OLLAMA_URL or "http://127.0.0.1:11434").strip().rstrip("/")
-    if "://" not in ollama_base:
-        ollama_base = "http://" + ollama_base
     try:
+        ollama_base = _normalize_http_url(OLLAMA_URL or "http://127.0.0.1:11434",
+                                          label="Ollama URL", require_loopback=False)
         o_data = _strata_get_json(ollama_base, "/api/ps", api_key="", timeout=1.5)
         o_models = o_data.get("models")
         if isinstance(o_models, list):
@@ -2582,6 +2666,14 @@ def _auto_detect_local_runtime():
             o_loaded = len(o_models) > 0
     except Exception:
         pass
+    if not s_ok:
+        # Across a temporary Strata outage (with Ollama not answering either),
+        # stay on Strata if we have cached Strata points so they survive.
+        if not o_ok and base_url:
+            hit = valid_strata_entry(cache.get("strata:" + base_url))
+            if hit and prune(hit["points"]):
+                return "strata", ""
+        return "ollama", ""
     if not o_ok:
         return "strata", ""
     if s_loaded and not o_loaded:
@@ -2632,6 +2724,37 @@ def ledger_extract(line, _state):
     return [ts, prompt + output, "", name, [prompt, 0, output, 0], ms or 0]
 
 
+def _preserve_journal_cache(replay_local=False):
+    jhit = valid_journal_entry(cache.get(JOURNAL_KEY))
+    if jhit:
+        next_cache[JOURNAL_KEY] = jhit
+        if replay_local:
+            for pt in prune(jhit["points"]):
+                try:
+                    local.add(pt)
+                except Exception:
+                    continue
+
+
+def _preserve_strata_caches(skip_key="", replay_local=False):
+    for k, v in cache.items():
+        if k == skip_key or not isinstance(k, str) or not k.startswith("strata:"):
+            continue
+        shit = valid_strata_entry(v)
+        if not shit:
+            continue
+        pruned = prune(shit["points"])
+        if not pruned:
+            continue
+        next_cache[k] = _strata_cache_entry(pruned, prev_hit=shit)
+        if replay_local:
+            for pt in pruned:
+                try:
+                    local.add(pt)
+                except Exception:
+                    continue
+
+
 def scan_local():
     global local_available, local_reason
     if not NO_LOCAL:
@@ -2642,6 +2765,8 @@ def scan_local():
         if chosen_runtime == "ambiguous":
             local_available = False
             local_reason = ambiguous_reason
+            _preserve_journal_cache(replay_local=True)
+            _preserve_strata_caches(replay_local=is_local_host(METER_HOST))
             for pt in scan(LOCAL_LEDGER, ledger_extract):
                 try:
                     local.add(pt)
@@ -2670,6 +2795,8 @@ def scan_local():
                             hex_speed[1] += pt[5]
                 except Exception:
                     continue
+            _preserve_journal_cache()
+            _preserve_strata_caches(skip_key=s_key, replay_local=False)
             if s_key and s_entry is not None:
                 next_cache[s_key] = s_entry
             return
@@ -2765,6 +2892,7 @@ def scan_local():
         except Exception:
             continue
     if not NO_LOCAL:
+        _preserve_strata_caches(replay_local=is_local_host(METER_HOST))
         if not err:
             since_floor = (max(0, min(scan_floor, now_ms - PRUNE_MS)) if not cursor
                            else max(cached_since, now_ms - PRUNE_MS))
@@ -2773,6 +2901,12 @@ def scan_local():
                                        "source": local_source, "state": state, "points": local_points}
         elif jhit:
             next_cache[JOURNAL_KEY] = jhit
+    else:
+        # --no-local intentionally clears the systemd journal cache (COL-12; the
+        # journal is persistent on disk and re-readable when re-enabled), while
+        # preserving volatile in-memory Strata caches across startup/pre-probe
+        # --no-local polls without replaying them into this poll's totals.
+        _preserve_strata_caches(replay_local=False)
 
 
 # ── limits, straight off the records omarchy-agent-usage-update maintains ────

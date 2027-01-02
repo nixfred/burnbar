@@ -266,7 +266,8 @@ test('SVC-3: settingsSynced gates startup timers and disables/cancels local prob
   assert.match(serviceSrc, /interval:\s*500[\s\S]{0,120}running:\s*!root\.settingsSynced[\s\S]{0,120}onTriggered:\s*root\.settingsSynced\s*=\s*true/);
   assert.match(serviceSrc, /interval:\s*root\.intervalSec \* 1000[\s\S]{0,80}running:\s*root\.settingsSynced/);
   assert.match(serviceSrc, /interval:\s*300000[\s\S]{0,80}running:\s*root\.settingsSynced && root\.localEnabled/);
-  assert.match(serviceSrc, /interval:\s*root\.localRefreshMs[\s\S]{0,120}running:\s*root\.settingsSynced\s*&&\s*\(\(root\.localEnabled && root\.hasComputeGpu\) \|\| root\.strataPreProbeNeeded\)/);
+  assert.match(serviceSrc, /interval:\s*root\.localRefreshMs[\s\S]{0,80}running:\s*root\.settingsSynced && root\.localEnabled && root\.hasComputeGpu/);
+  assert.match(serviceSrc, /id:\s*strataPreProbeTimer[\s\S]{0,120}interval:\s*30000[\s\S]{0,80}running:\s*root\.strataPreProbeNeeded/);
 
   // onLocalEnabledChanged stops watchdogs, kills running probes, runs collect() when synced,
   // and gates discoverGpu() on settingsSynced.
@@ -377,14 +378,77 @@ test('SVC-4: normUrl canonicalizes scheme, host, loopback, trailing dot/slash, d
   // latch, which a Strata-only pre-probe sets while the lane is suppressed
   // (the resolved localRuntimeName alone could never be set from there).
   assert.match(serviceSrc, /localRuntimeSetting !== "strata"\s*&&\s*!strataDetected\s*&&\s*h !== ""\s*&&\s*h === normUrl\(ollamaUrl,\s*true\)/);
-  assert.match(serviceSrc, /readonly property bool strataPreProbeNeeded:[\s\S]{0,240}sameBoxAsHex && localRuntimeSetting === "auto"/);
+  assert.match(serviceSrc, /readonly property bool strataPreProbeNeeded:[\s\S]{0,240}sameBoxAsHex && localRuntimeSetting === "auto" && !strataPreProbeBlocked/);
   const pollLocalSrc = extractFunc(serviceSrc, 'pollLocal');
   assert.match(pollLocalSrc, /if \(!root\.localEnabled && !root\.strataPreProbeNeeded\) return/);
   assert.match(pollLocalSrc, /if \(!root\.hasComputeGpu && root\.localEnabled\) return/);
   const probeBlock = extractEnclosingBlock(serviceSrc, 'id: localProbe');
   assert.match(probeBlock, /"--runtime", root\.localEnabled \? root\.localRuntimeSetting : "strata"/);
   assert.match(serviceSrc, /root\.strataDetected = data\.runtime === "strata" && data\.online === true/);
-  assert.match(serviceSrc, /\(\(root\.localEnabled && root\.hasComputeGpu\) \|\| root\.strataPreProbeNeeded\)/);
+  assert.match(serviceSrc, /id:\s*strataPreProbeTimer[\s\S]{0,120}interval:\s*30000[\s\S]{0,80}running:\s*root\.strataPreProbeNeeded/);
+
+  // applyLocal must not overwrite a suppressed lane when pre-probe stays
+  // offline or when strataDetected drops back to false (re-engaging sameBoxAsHex),
+  // and must block further pre-probes once a host proves GPU-less or remote.
+  const preState = {
+    strataDetected: false,
+    strataPreProbeNeeded: true,
+    strataPreProbeBlocked: false,
+    sameBox: true,
+    get localEnabled() { return !this.sameBox || this.strataDetected; },
+    hasComputeGpu: false,
+    localOnline: false,
+    localRuntimeName: '',
+    localError: 'tracked by hex card',
+    localModel: '',
+    pushed: 0,
+    collected: 0,
+    cleared: 0,
+    clearLocalTelemetry() { this.cleared++; },
+    pushLocalSample() { this.pushed++; },
+    collect() { this.collected++; },
+  };
+  const preCtx = { root: preState };
+  vm.createContext(preCtx);
+  vm.runInContext(extractFunc(serviceSrc, 'num'), preCtx);
+  vm.runInContext(extractFunc(serviceSrc, 'applyLocal'), preCtx);
+
+  // Malformed pre-probe output leaves suppressed lane untouched.
+  preCtx.applyLocal('not-json');
+  assert.equal(preState.cleared, 0);
+  assert.equal(preState.localError, 'tracked by hex card');
+  assert.equal(preState.pushed, 0);
+
+  // Offline pre-probe leaves suppressed lane untouched.
+  preCtx.applyLocal(JSON.stringify({
+    online: false, runtime: 'strata', hasGpu: true, error: 'Connection refused',
+  }));
+  assert.equal(preState.hasComputeGpu, false);
+  assert.equal(preState.localError, 'tracked by hex card');
+  assert.equal(preState.localRuntimeName, '');
+  assert.equal(preState.strataPreProbeBlocked, false);
+  assert.equal(preState.pushed, 0);
+
+  // GPU-less or remote host blocks future pre-probes.
+  preCtx.applyLocal(JSON.stringify({
+    online: false, runtime: 'strata', hasGpu: false, remote: true, error: 'localhost only',
+  }));
+  assert.equal(preState.strataPreProbeBlocked, true);
+  assert.equal(preState.hasComputeGpu, false);
+
+  // Transitioning from detected Strata back to Ollama while sameBox is true
+  // flips localEnabled -> false and returns without writing Ollama telemetry.
+  preState.strataPreProbeBlocked = false;
+  preState.strataDetected = true;
+  preCtx.applyLocal(JSON.stringify({
+    online: true, runtime: 'ollama', hasGpu: true, modelCount: 1, model: 'llama', load: 50,
+  }));
+  assert.equal(preState.strataDetected, false);
+  assert.equal(preState.localEnabled, false);
+  assert.equal(preState.hasComputeGpu, false);
+  assert.equal(preState.localOnline, false);
+  assert.equal(preState.localRuntimeName, '');
+  assert.equal(preState.collected, 0);
 });
 
 // ── SVC-5: single-clear probe lifecycle & applyLocal num() safety ──────────
@@ -841,10 +905,10 @@ test('SVC-7: agyQuotaPace uses agyWeekly >= 0 guard so weekly % never pairs with
 // ── SVC-11: immediate re-collection / rediscovery handlers ─────────────────
 test('SVC-11: changing runtime settings triggers immediate collect() or discoverGpu() once synced', () => {
   assert.match(serviceSrc, /^\s*onWindowMinutesChanged:\s*if\s*\(settingsSynced\)\s*collect\(\)/m);
-  assert.match(serviceSrc, /^\s*onHexUrlChanged:\s*\{\s*strataDetected = false;\s*if\s*\(settingsSynced\)\s*collect\(\)\s*\}/m);
+  assert.match(serviceSrc, /^\s*onHexUrlChanged:\s*\{\s*strataDetected = false;\s*strataPreProbeBlocked = false;\s*if\s*\(settingsSynced\)\s*collect\(\)\s*\}/m);
   assert.match(serviceSrc, /^\s*onMeterUnitChanged:\s*if\s*\(settingsSynced && localEnabled && hasComputeGpu\)\s*collect\(\)/m);
-  assert.match(serviceSrc, /^\s*onOllamaUrlChanged:\s*\{\s*strataDetected = false;\s*if\s*\(settingsSynced && localEnabled\)\s*discoverGpu\(\)\s*\}/m);
-  assert.match(serviceSrc, /^\s*onLocalHostChanged:\s*if\s*\(settingsSynced && localEnabled\)\s*discoverGpu\(\)/m);
+  assert.match(serviceSrc, /^\s*onOllamaUrlChanged:\s*\{\s*strataDetected = false;\s*strataPreProbeBlocked = false;\s*if\s*\(settingsSynced && localEnabled\)\s*discoverGpu\(\)\s*\}/m);
+  assert.match(serviceSrc, /^\s*onLocalHostChanged:\s*\{\s*strataPreProbeBlocked = false;\s*if\s*\(settingsSynced && localEnabled\)\s*discoverGpu\(\)\s*\}/m);
 });
 
 // ── SVC-12: bucket validation for all optional fields & num() for *Latest ──

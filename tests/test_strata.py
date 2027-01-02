@@ -471,9 +471,49 @@ class StrataStatusTests(unittest.TestCase):
             self.assertIn("localRuntime", res_both["error"])
 
     def test_remote_host_refuses_explicit_strata_for_now(self):
+        import io
         res = self.status.resolve_runtime("strata", "http://127.0.0.1:11434", "http://127.0.0.1:8080", "nano")
         self.assertFalse(res["ok"])
         self.assertIn("localhost", res["error"])
+        # main() with --runtime strata on a remote host must refuse BEFORE
+        # discover_gpu() so a Strata pre-probe never opens an ssh session.
+        with mock.patch.object(self.status, "discover_gpu", side_effect=AssertionError("discover_gpu must not run")), \
+             mock.patch.object(sys, "argv", ["burnbar-local-status", "--runtime", "strata", "--host", "nano"]), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            rc = self.status.main()
+        self.assertEqual(rc, 0)
+        data = json.loads(out.getvalue())
+        self.assertFalse(data["online"])
+        self.assertTrue(data["remote"])
+        self.assertIn("localhost", data["error"])
+
+    def test_discovery_rejects_conflicting_explicit_port_even_on_model_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            st_dir = root / "state" / "strata"
+            cfg_root = root / "config" / "strata"
+            preset_dir = cfg_root / "launch-presets"
+            preset_dir.mkdir(parents=True)
+            (preset_dir / "other-port.json").write_text(json.dumps({
+                "port": 9090, "model_name": "demo-model", "api_key": "wrong-port-secret",
+            }))
+            url = "http://127.0.0.1:8080"
+            self.assertEqual(
+                self.status.strata_config_secret(url, model_name="demo-model", state_dir=st_dir, config_dir=cfg_root),
+                "",
+            )
+            self.assertEqual(
+                self.control.strata_config_api_key(url, model_name_hint="demo-model", state_dir=st_dir, config_dir=cfg_root),
+                "",
+            )
+
+    def test_long_model_id_up_to_256_chars_is_not_truncated_by_status(self):
+        long_model = "models/" + "a" * 160 + ".gguf"
+        state = {"loaded": True, "in_flight": 0, "model": long_model}
+        with MockServer(make_strata_handler(state)) as srv:
+            got = self.status.strata_probe(srv.url)
+        self.assertEqual(got["configuredModel"], long_model)
+        self.assertEqual(got["models"][0]["name"], long_model)
 
     def test_strata_process_cpu_ticks_and_symlink_secret_refusal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -578,6 +618,42 @@ class StrataControlTests(unittest.TestCase):
             )
             self.assertEqual(r_503.returncode, 1)
             self.assertIn("GPU is in use", json.loads(r_503.stdout)["error"])
+
+    def test_control_list_skips_secret_reads_and_telemetry_key_blocks_full_key_discovery(self):
+        control = load_script(ROOT / "bin" / "burnbar-local-control", "strata_test_control_ro")
+        state = {"api_key": "full-secret-never-use", "telemetry_key": "ro-telem-key",
+                 "loaded": False, "in_flight": 0, "model": "demo-model"}
+        with tempfile.TemporaryDirectory() as tmp, MockServer(make_strata_handler(state)) as srv:
+            root = Path(tmp)
+            home_dir = root / "home"
+            home_dir.mkdir()
+            launch_dir = root / "state" / "strata" / "launch"
+            launch_dir.mkdir(parents=True)
+            (launch_dir / "profile.json").write_text(json.dumps({
+                "port": srv.port, "model_name": "demo-model", "api_key": "full-secret-never-use",
+            }))
+            # list must never read secret files at all.
+            import io
+            with mock.patch.object(control, "strata_api_key", side_effect=AssertionError("list must not read keys")), \
+                 mock.patch("sys.stdout", new_callable=io.StringIO):
+                rc = control.handle_strata("list", None, srv.url, "localhost")
+            self.assertEqual(rc, 0)
+
+            # With explicit STRATA_TELEMETRY_KEY set (and no STRATA_API_KEY),
+            # load must refuse instead of discovering the full key from launch config.
+            r_ro = self._run_control(
+                ["--runtime", "strata", "--strata-url", srv.url, "--", "load", "demo-model"],
+                env_extra={
+                    "HOME": str(home_dir),
+                    "XDG_STATE_HOME": str(root / "state"),
+                    "XDG_CONFIG_HOME": str(root / "config"),
+                    "STRATA_TELEMETRY_KEY": "ro-telem-key",
+                },
+            )
+            self.assertEqual(r_ro.returncode, 1)
+            self.assertIn("STRATA_API_KEY", json.loads(r_ro.stdout)["error"])
+            self.assertFalse(state["loaded"])
+            self.assertNotIn("full-secret-never-use", r_ro.stdout + r_ro.stderr)
 
 
 class StrataCollectorMeteringTests(unittest.TestCase):
@@ -800,6 +876,126 @@ class StrataCollectorMeteringTests(unittest.TestCase):
             )
         self.assertFalse(data["local"]["available"])
         self.assertIn("Both Ollama and Strata", data["local"]["reason"])
+
+    def test_auto_detect_rejects_invalid_ollama_url_schemes_and_credentials(self):
+        now_s = 1789000500
+        strata_state = {
+            "loaded": True,
+            "model": "demo-model",
+            "requests": [
+                {"id": "r1", "time": now_s - 30, "prompt_tokens": 100, "reused": 0, "output_tokens": 20, "finish": "stop"},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp, MockServer(make_strata_handler(strata_state)) as strata_srv:
+            root = Path(tmp)
+            # A file:// URL pointing at a crafted /api/ps JSON must be rejected.
+            fake_dir = root / "fake" / "api"
+            fake_dir.mkdir(parents=True)
+            (fake_dir / "ps").write_text(json.dumps({"models": [{"name": "injected"}]}))
+            for bad_ollama in (
+                "file://" + str(root / "fake"),
+                "http://user:pass@127.0.0.1:11434",
+                "http://127.0.0.1:11434?x=1",
+            ):
+                with self.subTest(bad_ollama=bad_ollama):
+                    data = self._run_collect(
+                        root, strata_srv.url, now_s * 1000, runtime="auto",
+                        extra_args=["--ollama-url", bad_ollama],
+                    )
+                    self.assertTrue(data["local"]["available"])
+                    self.assertEqual(data["local"]["total"], 120)
+
+    def test_strata_cache_survives_outage_unload_and_ambiguous_under_auto(self):
+        now_s = 1789000500
+        now_ms = now_s * 1000
+        strata_state = {
+            "instance_id": "inst-keep",
+            "loaded": True,
+            "model": "demo-model",
+            "requests": [
+                {"id": "req-1", "time": now_s - 120, "prompt_tokens": 500, "reused": 100, "output_tokens": 50, "finish": "stop"},
+            ],
+        }
+        ollama_models = []
+        with tempfile.TemporaryDirectory() as tmp, \
+             MockServer(make_ollama_handler(ollama_models)) as ollama_srv:
+            root = Path(tmp)
+            with MockServer(make_strata_handler(strata_state)) as strata_srv:
+                strata_url = strata_srv.url
+                # 1. Strata loaded, Ollama idle -> auto picks Strata (450 tokens).
+                d1 = self._run_collect(root, strata_url, now_ms, runtime="auto",
+                                       extra_args=["--ollama-url", ollama_srv.url])
+                self.assertTrue(d1["local"]["available"])
+                self.assertEqual(d1["local"]["total"], 450)
+
+                # 2. Both loaded -> ambiguous: scan-cache keeps strata points AND
+                # totals do not dip while ambiguous.
+                ollama_models.append({"name": "llama3.2:3b"})
+                d_amb = self._run_collect(root, strata_url, now_ms + 5000, runtime="auto",
+                                          extra_args=["--ollama-url", ollama_srv.url])
+                self.assertFalse(d_amb["local"]["available"])
+                self.assertEqual(d_amb["local"]["total"], 450)
+
+                # 3. Unload both -> auto picks idle Ollama, yet prior Strata tokens
+                # remain cached and counted in the trailing window.
+                ollama_models.clear()
+                strata_state["loaded"] = False
+                d_unloaded = self._run_collect(root, strata_url, now_ms + 10000, runtime="auto",
+                                               extra_args=["--ollama-url", ollama_srv.url])
+                self.assertEqual(d_unloaded["local"]["total"], 450)
+
+            # 4. A --no-local poll (as Service.qml emits before GPU discovery or
+            # while sameBoxAsHex suppresses the lane) must NOT wipe strata cache.
+            d_nolocal = self._run_collect(root, strata_url, now_ms + 12000, runtime="auto",
+                                          extra_args=["--no-local"])
+            self.assertFalse(d_nolocal["local"]["available"])
+
+            # 5. Strata server is still down (outage) and Ollama is unreachable:
+            # auto still uses the cached Strata points and reports Strata unreachable.
+            d_outage = self._run_collect(root, strata_url, now_ms + 15000, runtime="auto",
+                                         extra_args=["--ollama-url", "http://127.0.0.1:1"])
+            self.assertFalse(d_outage["local"]["available"])
+            self.assertIn("Strata unreachable", d_outage["local"]["reason"])
+            self.assertEqual(d_outage["local"]["total"], 450)
+
+    def test_metrics_to_telemetry_fallback_and_upgrade_never_double_count(self):
+        now_s = 1789000500
+        now_ms = now_s * 1000
+        state = {
+            "instance_id": "inst-uuid-1",
+            "started": 1789000000,
+            "api_key": "full-key",
+            "telemetry_key": "ro-key",
+            "model": "demo-model",
+            "requests": [
+                {"id": "req-1", "time": now_s - 60, "prompt_tokens": 300, "reused": 100, "output_tokens": 50, "finish": "stop"},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp, MockServer(make_strata_handler(state)) as srv:
+            root = Path(tmp)
+            # Poll 1 via /metrics?requests=all (uses instance_id="inst-uuid-1")
+            d1 = self._run_collect(root, srv.url, now_ms, env_extra={"STRATA_API_KEY": "full-key"})
+            self.assertEqual(d1["local"]["total"], 250)
+            self.assertEqual(d1["local"]["turns"], 1)
+
+            # Poll 2 switches/falls back to /v1/telemetry (only has boot_time=1789000000)
+            # plus one new request: req-1 must NOT be double-counted.
+            state["requests"].append(
+                {"id": "req-2", "time": now_s - 30, "prompt_tokens": 200, "reused": 0, "output_tokens": 40, "finish": "stop"}
+            )
+            d2 = self._run_collect(root, srv.url, now_ms + 5000, env_extra={"STRATA_TELEMETRY_KEY": "ro-key"})
+            self.assertEqual(d2["local"]["total"], 250 + 240)
+            self.assertEqual(d2["local"]["turns"], 2)
+
+        # Reverse direction: Poll 1 via /v1/telemetry, Poll 2 upgrades to /metrics?requests=all.
+        with tempfile.TemporaryDirectory() as tmp2, MockServer(make_strata_handler(state)) as srv2:
+            root2 = Path(tmp2)
+            d_tel = self._run_collect(root2, srv2.url, now_ms, env_extra={"STRATA_TELEMETRY_KEY": "ro-key"})
+            self.assertEqual(d_tel["local"]["turns"], 2)
+            self.assertEqual(d_tel["local"]["total"], 490)
+            d_met = self._run_collect(root2, srv2.url, now_ms + 5000, env_extra={"STRATA_API_KEY": "full-key"})
+            self.assertEqual(d_met["local"]["turns"], 2)
+            self.assertEqual(d_met["local"]["total"], 490)
 
 
 if __name__ == "__main__":

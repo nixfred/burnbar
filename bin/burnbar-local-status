@@ -187,34 +187,34 @@ def bounded_text(value, limit: int = MAX_TEXT_LENGTH) -> str:
     return text[:limit]
 
 
-def normalize_url(url: str) -> str:
+def normalize_url(url: str, label: str = "Local runtime") -> str:
     raw = str(url or "")
     if any(ord(c) < 32 or ord(c) == 127 for c in raw):
-        raise ValueError("Ollama URL must not contain control characters")
+        raise ValueError("%s URL must not contain control characters" % label)
     url = raw.strip()
     if not url or any(ord(c) <= 32 or ord(c) == 127 or c.isspace() for c in url):
-        raise ValueError("Ollama URL must not contain whitespace or control characters")
+        raise ValueError("%s URL must not contain whitespace or control characters" % label)
     parsed = urllib.parse.urlsplit(url)
     if "://" not in url:
         if parsed.scheme:
             scheme_low = parsed.scheme.lower()
             port_part = parsed.path.split("/", 1)[0]
             if scheme_low in ("http", "https") or scheme_low in NON_HTTP_SCHEMES or not (port_part.isascii() and port_part.isdigit()):
-                raise ValueError("Ollama URL must use http or https with a host")
+                raise ValueError("%s URL must use http or https with a host" % label)
         url = "http://" + url
         parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
-        raise ValueError("Ollama URL must use http or https with a host")
+        raise ValueError("%s URL must use http or https with a host" % label)
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("URL must not contain embedded credentials")
     try:
         parsed.port
     except ValueError as error:
-        raise ValueError("Ollama URL has an invalid port") from error
+        raise ValueError("%s URL has an invalid port" % label) from error
     # Endpoint paths are appended to this string; a query or fragment would
     # swallow them ("?key=a/api/ps" is a query, "#x/api/ps" is never sent).
     if parsed.query or parsed.fragment:
-        raise ValueError("Ollama URL must not carry a query or fragment")
+        raise ValueError("%s URL must not carry a query or fragment" % label)
     return url.rstrip("/")
 
 
@@ -225,7 +225,9 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
                 fp.close()
             except OSError:
                 pass
-        raise urllib.error.HTTPError(req.full_url, code, "HTTP redirects are not allowed", headers, None)
+        err = urllib.error.HTTPError(req.full_url, code, "HTTP redirects are not allowed", headers, None)
+        err.close()
+        raise err
 
 
 _NO_REDIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler)
@@ -404,19 +406,27 @@ def strata_config_secret(url: str, model_name: str = "", want_telemetry: bool = 
             k = key_from_cfg(cfg)
             if k:
                 c_port = cfg.get("port")
-                if not isinstance(c_port, int) or c_port == port:
+                has_port = isinstance(c_port, int) and not isinstance(c_port, bool)
+                if not has_port or c_port == port:
                     return k
+
+    def _safe_mtime(path: Path) -> float:
+        try:
+            return path.lstat().st_mtime
+        except OSError:
+            return 0.0
 
     # 2. Scan launch/*.json then launch-presets/*.json. A discovered key is
     # only ever used when the file's port or model matches the running
-    # server; best match first among those. Matching stops stale or
-    # wrong-preset keys being sent by accident — it is not peer authentication.
+    # server (and an explicit conflicting port is never matched); best match
+    # first among those. Matching stops stale or wrong-preset keys being sent
+    # by accident — it is not peer authentication.
     candidates = []
     for base_dir, skip_suffixes in ((launch_dir, (".choices.json", ".tune.json")), (preset_dir, ())):
         if not base_dir.is_dir():
             continue
         try:
-            paths = sorted(base_dir.glob("*.json"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)[:64]
+            paths = sorted(base_dir.glob("*.json"), key=_safe_mtime, reverse=True)[:64]
         except OSError:
             continue
         for p in paths:
@@ -426,7 +436,10 @@ def strata_config_secret(url: str, model_name: str = "", want_telemetry: bool = 
             if not cfg:
                 continue
             c_port = cfg.get("port")
-            port_match = isinstance(c_port, int) and not isinstance(c_port, bool) and c_port == port
+            has_port = isinstance(c_port, int) and not isinstance(c_port, bool)
+            if has_port and c_port != port:
+                continue
+            port_match = has_port and c_port == port
             c_model = str(cfg.get("model_name") or cfg.get("model") or "").strip()
             model_match = bool(want_model and c_model and c_model == want_model)
             if not (port_match or model_match):
@@ -688,14 +701,14 @@ def parse_finite_float(value: str) -> float:
     return parsed
 
 
-def read_json_response(response) -> dict:
+def read_json_response(response, label: str = "Local runtime") -> dict:
     raw = response.read(MAX_HTTP_RESPONSE_BYTES + 1)
     if len(raw) > MAX_HTTP_RESPONSE_BYTES:
-        raise ValueError("Ollama response exceeds 1 MiB")
+        raise ValueError("%s response exceeds 1 MiB" % label)
     payload = json.loads(raw.decode("utf-8"), parse_constant=reject_nonfinite,
                          parse_float=parse_finite_float)
     if not isinstance(payload, dict):
-        raise ValueError("Ollama response must be a JSON object")
+        raise ValueError("%s response must be a JSON object" % label)
     return payload
 
 
@@ -715,8 +728,8 @@ def ollama_models(url: str) -> list[dict]:
     """Resident models with everything /api/ps knows about them: memory
     footprint, context length, quantisation and the keep-alive deadline. All
     bounded: this is the one place untrusted JSON turns into panel text."""
-    with urllib.request.urlopen(normalize_url(url) + "/api/ps", timeout=HTTP_TIMEOUT) as response:
-        payload = read_json_response(response)
+    with urllib.request.urlopen(normalize_url(url, "Ollama") + "/api/ps", timeout=HTTP_TIMEOUT) as response:
+        payload = read_json_response(response, "Ollama")
     models = payload.get("models", [])
     if not isinstance(models, list):
         return []
@@ -744,16 +757,18 @@ def ollama_models(url: str) -> list[dict]:
 
 def ollama_version(url: str) -> str:
     try:
-        with urllib.request.urlopen(normalize_url(url) + "/api/version", timeout=HTTP_TIMEOUT) as response:
-            payload = read_json_response(response)
+        with urllib.request.urlopen(normalize_url(url, "Ollama") + "/api/version", timeout=HTTP_TIMEOUT) as response:
+            payload = read_json_response(response, "Ollama")
         return bounded_text(payload.get("version"), 32)
-    except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+    except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
         return ""
 
 
 def strata_get_json(url: str, path: str, api_key: str = "", timeout: float = HTTP_TIMEOUT) -> dict:
     """GET a JSON object from a local Strata server with redirects disabled and bounded reads."""
-    base = normalize_url(url)
+    base = normalize_url(url, "Strata")
     if not _url_is_loopback(base):
         raise ValueError("Strata URL must be localhost (loopback only for now)")
     headers = {"Accept": "application/json"}
@@ -761,7 +776,7 @@ def strata_get_json(url: str, path: str, api_key: str = "", timeout: float = HTT
         headers["Authorization"] = "Bearer " + api_key
     req = urllib.request.Request(base + path, headers=headers, method="GET")
     with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as response:
-        return read_json_response(response)
+        return read_json_response(response, "Strata")
 
 
 def strata_health(url: str) -> dict:
@@ -775,7 +790,7 @@ def strata_health(url: str) -> dict:
 def strata_probe(url: str, health: dict = None) -> dict:
     """Probe Strata via unauthenticated /health plus /v1/status (or /v1/telemetry fallback)."""
     health_data = health if isinstance(health, dict) else strata_health(url)
-    configured_model = bounded_text(health_data.get("model"), 128)
+    configured_model = bounded_text(health_data.get("model"), 256)
     family = bounded_text(health_data.get("family"), 32)
     loaded = health_data.get("loaded") is True
     ctx = bounded_int(health_data.get("max_context"), 10**9)
@@ -827,7 +842,7 @@ def strata_probe(url: str, health: dict = None) -> dict:
     def apply_v1_status(st: dict):
         nonlocal configured_model, loaded, ctx, version, active, authoritative_active
         if st.get("model"):
-            configured_model = bounded_text(st.get("model"), 128)
+            configured_model = bounded_text(st.get("model"), 256)
         if isinstance(st.get("loaded"), bool):
             loaded = st["loaded"]
         st_ctx = st.get("cache_max_tokens")
@@ -852,7 +867,7 @@ def strata_probe(url: str, health: dict = None) -> dict:
         model_info = tel.get("model")
         if isinstance(model_info, dict):
             if model_info.get("id"):
-                configured_model = bounded_text(model_info.get("id"), 128)
+                configured_model = bounded_text(model_info.get("id"), 256)
             if isinstance(model_info.get("loaded"), bool):
                 loaded = model_info["loaded"]
             if model_info.get("context") is not None:
@@ -879,8 +894,11 @@ def strata_probe(url: str, health: dict = None) -> dict:
         try:
             apply_v1_status(strata_get_json(url, "/v1/status", api_key=api_key))
         except urllib.error.HTTPError as err:
-            if err.code in (401, 403):
-                status_auth_failed = True
+            try:
+                if err.code in (401, 403):
+                    status_auth_failed = True
+            finally:
+                err.close()
         except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
             pass
 
@@ -898,8 +916,11 @@ def strata_probe(url: str, health: dict = None) -> dict:
         try:
             apply_v1_telemetry(strata_get_json(url, "/v1/telemetry", api_key=tel_key))
         except urllib.error.HTTPError as err:
-            if err.code in (401, 403):
-                status_auth_failed = True
+            try:
+                if err.code in (401, 403):
+                    status_auth_failed = True
+            finally:
+                err.close()
         except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
             pass
 
@@ -1321,6 +1342,8 @@ def _probe_ollama_safe(url: str):
     try:
         return ollama_models(url), None
     except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
         return None, error
 
 
@@ -1328,6 +1351,8 @@ def _probe_strata_health_safe(url: str):
     try:
         return strata_health(url), None
     except (OSError, http.client.HTTPException, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
         return None, error
 
 
@@ -1447,6 +1472,17 @@ def main() -> int:
                           "modelCount": 0, "model": "", "backend": "none", "runtime": "none",
                           "where": "none", "gpuName": "",
                           "reason": msg, "error": msg}))
+        return 0
+
+    # Strata is localhost-only: refuse a remote host before discover_gpu()
+    # so a Strata-only pre-probe never opens an ssh session to another box.
+    if not args.discover and args.runtime == "strata" and not is_local_host(host):
+        print(json.dumps({"online": False, "active": False, "load": 0, "modelCount": 0,
+                          "model": "", "configuredModel": "", "backend": "none",
+                          "runtime": "strata", "capabilities": {},
+                          "hasGpu": False, "remote": True, "gpuName": "",
+                          "host": host, "where": "none",
+                          "error": "Strata is only supported on localhost for now"}))
         return 0
 
     gpu_info = discover_gpu(host)
